@@ -36,16 +36,25 @@ object AppStateBridge {
         - Tema Light/Dark sincronizado entre celular y CarPlay, diálogos flotantes sobre ondas con letras que caen rotando al azar, y fondo de álbum/ruido ASCII.
         
         4. BASE DE DATOS SQLITE (lilyxm7_voice.db):
-        - voice_logs: historial de voz y respuestas.
-        - voice_rules: respuestas aprendidas y comandos [CMD:...] reutilizables sin Gemini.
+        - voice_logs: historial de voz y respuestas (consultable con [CMD:QUERY_MEMORY:...]).
+        - voice_rules: respuestas aprendidas (usuario, Gemini y eventos: bache, velocidad, aburrimiento, clones, fractales, ki).
         - radio_phrases: frases INTRO/DROP de cabina.
         - track_facts: datos curiosos cacheados por canción.
-        - dance_rules: qué bailes corresponden a cada género musical.
-        - fft_cache: espectros FFT cacheados por canción para no saturar RAM/red.
-        - app_suggestions: sugerencias de mejora que Alice/Gemini propone para evolucionar la app.
+        - dance_rules & animation_catalog: qué bailes/clips corresponden a cada género y situación.
+        - fft_cache: espectros FFT cacheados por canción.
+        - ascii_shapes: fractales/formas geométricas ASCII cacheadas (sierpinski, mandelbrot, koch_star, spiral_galaxy, cube_3d, torus, diamond, sacred_hex).
+        - obd_probes: puente OBD2 en tiempo real para PIDs/AT extra investigados por Gemini ([CMD:OBD_PROBE:pid|desc]).
+        - trip_logs & geo_memories: caja negra de viajes y geo-recuerdos GPS ("Aquí pasó esto").
+        - app_suggestions: sugerencias de automejora que Alice/Gemini propone y registra ([CMD:DB_ADD_SUGGESTION:area|idea]).
         
-        5. TRAVESURAS DEL ESCÁNER (45+ EFECTOS):
-        - Incluye vibración normal/Morse SOS/triple zumbido, iconos miniatura, letras microscópicas o gigantes, tablero de cabeza, pantalla mareada, estrobo RGB, latido UI, ola de botones, intercambio de tarjetas, fugas izquierda/derecha, parpadeo fantasma, bromas visuales (999°C, 888 km/h, 0.1V, hackeo en barra de estado, lluvia hacker), giro/tamaño/espejo/rebote del avatar, botón hablar fugitivo, aplastón caricatura y escondite del reproductor. Todo se restaura automáticamente.
+        5. PODERES, FÍSICA Y TRAVESURAS (CEL + CARPLAY):
+        - Aura OBD2 automática: >=55 km/h o >=2600 RPM (Warp Turbo), >=87°C (Fuego + angry).
+        - Aura Dragon Ball (SSJ 1-3, duración random 30-90s), Clones (CLONE_AVATAR / CLONE_GUESS "adivina quién soy"), Fractales ASCII lanzables.
+        - Colores libres (#RRGGBB) para Avatar ([CMD:AVATAR_COLOR:#hex]) y flashes temporales en ambas UIs ([CMD:UI_COLOR:#hex|ms], reactivo FFT).
+        - Fuerzas G / baches / cambios bruscos de velocidad: 7 efectos random de UI en cel + CarPlay + reacciones aprendidas.
+        - Ping-Pong Dual-Screen con camuflaje ASCII, explosiones MIDI + vibración controlable (intensidad/duración).
+        - Clima/noche ASCII en fondo, aburrimiento con apertura automática de micrófono.
+        - LÍMITE ESTRICTO: NO cambiar ascii_density en cel ni en CarPlay.
     """.trimIndent()
 
     fun getAppOverviewNote(context: Context): String {
@@ -76,6 +85,12 @@ object AppStateBridge {
             AppVarEntry("ascii_zoom_idx", "Zoom ASCII (0-4)", prefs.getInt("ascii_zoom_idx", 0).coerceIn(0, 4).toString(), "int"),
             AppVarEntry("vib_intensity", "Intensidad Vibración (10-100%)", prefs.getInt("vib_intensity", 85).coerceIn(10, 100).toString(), "int"),
             AppVarEntry("vib_duration_scale", "Duración Vibración (50-250%)", prefs.getInt("vib_duration_scale", 120).coerceIn(50, 250).toString(), "int"),
+            AppVarEntry("freq_ui_colors_enabled", "Flashes UI por Frecuencias", prefs.getBoolean("freq_ui_colors_enabled", true).toString(), "bool"),
+            AppVarEntry("gforce_live_enabled", "Sensor Fuerzas G en Vivo", prefs.getBoolean("gforce_live_enabled", true).toString(), "bool"),
+            AppVarEntry("ui_flash_cooldown_sec", "Cooldown Flashes UI (seg)", prefs.getInt("ui_flash_cooldown_sec", 3).coerceIn(1, 120).toString(), "int"),
+            AppVarEntry("avatar_hop_interval_sec", "Ritmo Saltos Avatar Cel<->CarPlay (seg)", prefs.getInt("avatar_hop_interval_sec", 180).coerceIn(20, 600).toString(), "int"),
+            AppVarEntry("music_fx_interval_sec", "Ritmo Efectos Música (seg)", prefs.getInt("music_fx_interval_sec", 38).coerceIn(10, 300).toString(), "int"),
+            AppVarEntry("mischief_interval_min", "Ritmo Travesuras Random (min)", prefs.getInt("mischief_interval_min", 10).coerceIn(1, 60).toString(), "int"),
             AppVarEntry("gemini_model", "Modelo Gemini", prefs.getString("gemini_model", GeminiClient.DEFAULT_MODEL) ?: GeminiClient.DEFAULT_MODEL, "string"),
             AppVarEntry("carplay_connected", "CarPlay enlazado", (server?.isConnected == true).toString(), "readonly"),
             AppVarEntry("carplay_vol", "Volumen CarPlay %", (server?.currentVolume ?: 0).toString(), "readonly"),
@@ -142,10 +157,16 @@ object AppStateBridge {
         val recentSugg = suggList
             .joinToString(" ; ") { "#${it.id}[${it.area}/${it.status}]:${it.suggestion.take(30)}" }
             .ifEmpty { "vacío" }
+        val workedProbes = db.listObdProbes(onlyWorked = true).take(6)
+            .joinToString(" ; ") { "${it.pidCmd}(${it.description.take(18)})=${it.lastRawReply.take(16)}" }
+            .ifEmpty { "ninguna aún" }
+        val appNotesCompact = getAppOverviewNote(context).replace("\n", " ").take(650)
 
         return "App=LilyXM7(OBD2 Vitara 2008 + VLinker FS) <-> MonCarPlay(puerto 8790, música MP3, FFT, avatar ASCII)\n" +
-            "Hora=$timeStr | Ubicación=${LocationContextHelper.currentLocationSummary} | Vars=[$varsCompact] | OBD=[$obdCompact] | CarPlay=[$carplayCompact]\n" +
-            "SQLite=[voice_rules:$rulesCount, voice_logs:$logsCount, radio_phrases:$radioCount, track_facts:$factsCount, dance_rules:$danceCount, app_suggestions:${suggList.size}+, fft_tracks:$fftCount]\n" +
+            "NotasApp=[$appNotesCompact]\n" +
+            "Hora=$timeStr | Ubicación=${LocationContextHelper.currentLocationSummary} | Clima=(lluvia=${service.lastWeatherIsRain},noche=${service.lastWeatherIsNight}) | Vars=[$varsCompact, freqUi=${prefs.getBoolean("freq_ui_colors_enabled", true)}, gForce=${prefs.getBoolean("gforce_live_enabled", true)}, vib=${prefs.getInt("vib_intensity", 85)}%/${prefs.getInt("vib_duration_scale", 120)}%, ritmo=(uiFlash:${prefs.getInt("ui_flash_cooldown_sec", 3)}s, hop:${prefs.getInt("avatar_hop_interval_sec", 180)}s, musicFx:${prefs.getInt("music_fx_interval_sec", 38)}s, mischief:${prefs.getInt("mischief_interval_min", 10)}m)] | OBD=[$obdCompact] | CarPlay=[$carplayCompact]\n" +
+            "SQLite=[voice_rules:$rulesCount, voice_logs:$logsCount, radio_phrases:$radioCount, track_facts:$factsCount, dance_rules:$danceCount, app_suggestions:${suggList.size}+, fft_tracks:$fftCount, trips:${db.listTripLogs(20).size}, geo:${db.listGeoMemories().size}, shapes:${db.listAsciiShapes().size}]\n" +
+            "OBD_PIDs_extra_OK: $workedProbes\n" +
             "Últimos turnos hoy: ${db.getRecentTurnsSummary(4)}\n" +
             "Muestra voice_rules: $recentRules\n" +
             "Muestra radio_phrases: $recentRadio\n" +

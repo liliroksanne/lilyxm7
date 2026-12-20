@@ -112,16 +112,24 @@ data class ObdProbeEntry(
     val updatedAtMs: Long
 )
 
+data class TablePageResult(
+    val columns: List<String>,
+    val rows: List<List<String>>,
+    val totalCount: Int
+)
+
 /**
  * Base de datos SQLite local para registrar historial de voz, reglas aprendidas,
  * frases de radio, datos de canciones, reglas de baile, catálogo/situaciones de animaciones,
  * sugerencias de mejora, caché FFT, formas/fractales ASCII, sondas OBD2 y respaldo completo.
  */
-class VoiceHistoryDb(context: Context) : SQLiteOpenHelper(context, "lilyxm7_voice.db", null, 10) {
+class VoiceHistoryDb(context: Context) : SQLiteOpenHelper(context, "lilyxm7_voice.db", null, 11) {
     private val appContext = context.applicationContext
 
     override fun onCreate(db: SQLiteDatabase) {
         createTables(db)
+        ensureVoiceRulesAuditColumns(db)
+        seedDefaultRulesIfMissing(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -150,6 +158,55 @@ class VoiceHistoryDb(context: Context) : SQLiteOpenHelper(context, "lilyxm7_voic
                 )
                 db.execSQL("DROP TABLE IF EXISTS voice_rules_old")
             }
+        }
+        ensureVoiceRulesAuditColumns(db)
+        seedDefaultRulesIfMissing(db)
+    }
+
+    private fun ensureVoiceRulesAuditColumns(db: SQLiteDatabase) {
+        val existingCols = HashSet<String>()
+        runCatching {
+            db.rawQuery("PRAGMA table_info(voice_rules)", null).use { c ->
+                while (c.moveToNext()) existingCols.add(c.getString(1))
+            }
+        }
+        if ("changed_by" !in existingCols) {
+            runCatching { db.execSQL("ALTER TABLE voice_rules ADD COLUMN changed_by TEXT NOT NULL DEFAULT 'SYSTEM'") }
+        }
+        if ("change_note" !in existingCols) {
+            runCatching { db.execSQL("ALTER TABLE voice_rules ADD COLUMN change_note TEXT NOT NULL DEFAULT ''") }
+        }
+    }
+
+    private fun seedDefaultRulesIfMissing(db: SQLiteDatabase) {
+        val now = System.currentTimeMillis()
+        val defaults = listOf(
+            Triple("evento bache", "¡Pinche bache cabrón, casi se me salen los ASCII!", "Semilla por defecto: reacción a baches"),
+            Triple("evento bache", "¡Aguas con ese cráter, Lily, pobre Vitara!", "Semilla por defecto: reacción a baches"),
+            Triple("evento maniobra g", "¡Aguas con esa maniobra, Toretto!", "Semilla por defecto: reacción a curvas/frenones"),
+            Triple("evento cambio velocidad", "¡Órale, qué cambio de ritmo tan cabrón en la Vitara!", "Semilla por defecto: cambio brusco de velocidad"),
+            Triple("evento aburrimiento", "¿Qué pedo Lily, no quieres hablar conmigo o qué? Ándale, te abro el micro, dime algo.", "Semilla por defecto: aburrimiento"),
+            Triple("evento clones", "¡Ya saqué mis clones a bailar contigo esta rola, Lily!", "Semilla por defecto: clonación en música"),
+            Triple("evento fractal", "Ahí te va un fractal ASCII volando al ritmo de la rola.", "Semilla por defecto: fractal ASCII"),
+            Triple("evento ki dragon ball", "¡Subiendo el Ki estilo Super Saiyajin al ritmo de esta rola, Lily!", "Semilla por defecto: aura DBZ"),
+            Triple("hola", "¿Qué onda Lily? Aquí Alice lista en la cabina de la Vitara.", "Regla inicial de saludo"),
+            Triple("quien eres", "Soy Alice, el alma atrapada en el escáner Android de tu Vitara 2008.", "Regla inicial de identidad"),
+            Triple("clonate", "¡A sus órdenes! Ahorita saco mis clones en pantalla. [CMD:CLONE_AVATAR:4]", "Regla inicial de acción"),
+            Triple("pon aura dragon ball", "¡Subiendo el Ki al máximo! [CMD:DBZ_AURA:1]", "Regla inicial de poder DBZ"),
+            Triple("avienta un fractal", "¡Ahí te va un fractal ASCII! [CMD:ASCII_SHAPE:mandelbrot|1]", "Regla inicial de fractal"),
+            Triple("resumen del viaje", "Consultando la caja negra de tu viaje, Lily. [CMD:TRIP_SUMMARY]", "Regla inicial de caja negra")
+        )
+        for ((trig, rep, note) in defaults) {
+            val cv = ContentValues().apply {
+                put("trigger_norm", trig)
+                put("trigger_raw", trig)
+                put("reply_text", rep)
+                put("source", "DEFAULT_SEED")
+                put("created_ts", now)
+                put("changed_by", "SYSTEM_SEED")
+                put("change_note", note)
+            }
+            runCatching { db.insertWithOnConflict("voice_rules", null, cv, SQLiteDatabase.CONFLICT_IGNORE) }
         }
     }
 
@@ -497,18 +554,29 @@ class VoiceHistoryDb(context: Context) : SQLiteOpenHelper(context, "lilyxm7_voic
 
     // --- Reglas aprendidas por voz ("cuando diga X tú dices Y") ---
 
-    fun saveVoiceRule(triggerRaw: String, triggerNorm: String, replyText: String, source: String = "USER"): Int {
+    fun saveVoiceRule(
+        triggerRaw: String,
+        triggerNorm: String,
+        replyText: String,
+        source: String = "USER",
+        changedBy: String = source,
+        changeNote: String = ""
+    ): Int {
         if (triggerNorm.isBlank() || replyText.isBlank()) return 0
         val cleanTrig = triggerNorm.trim()
         return runCatching {
+            val db = writableDatabase
+            ensureVoiceRulesAuditColumns(db)
             val cv = ContentValues().apply {
                 put("trigger_norm", cleanTrig)
                 put("trigger_raw", triggerRaw.trim())
                 put("reply_text", replyText.trim())
                 put("source", source)
                 put("created_ts", System.currentTimeMillis())
+                put("changed_by", changedBy)
+                put("change_note", changeNote.trim())
             }
-            writableDatabase.insertWithOnConflict(
+            db.insertWithOnConflict(
                 "voice_rules",
                 null,
                 cv,
@@ -626,15 +694,26 @@ class VoiceHistoryDb(context: Context) : SQLiteOpenHelper(context, "lilyxm7_voic
         return list
     }
 
-    fun updateVoiceRule(id: Long, newTriggerRaw: String, newTriggerNorm: String, newReply: String) {
+    fun updateVoiceRule(
+        id: Long,
+        newTriggerRaw: String,
+        newTriggerNorm: String,
+        newReply: String,
+        changedBy: String = "USER",
+        changeNote: String = "Editado en CRUD"
+    ) {
         if (newTriggerNorm.isBlank() || newReply.isBlank()) return
         runCatching {
+            val db = writableDatabase
+            ensureVoiceRulesAuditColumns(db)
             val cv = ContentValues().apply {
                 put("trigger_raw", newTriggerRaw.trim())
                 put("trigger_norm", newTriggerNorm.trim())
                 put("reply_text", newReply.trim())
+                put("changed_by", changedBy)
+                put("change_note", changeNote.trim())
             }
-            writableDatabase.update("voice_rules", cv, "id = ?", arrayOf(id.toString()))
+            db.update("voice_rules", cv, "id = ?", arrayOf(id.toString()))
         }
     }
 
@@ -1152,9 +1231,20 @@ class VoiceHistoryDb(context: Context) : SQLiteOpenHelper(context, "lilyxm7_voic
         runCatching { writableDatabase.delete("voice_logs", "id=?", arrayOf(id.toString())) }
     }
 
-    fun updateVoiceRuleReplyById(id: Long, newReply: String): Boolean = runCatching {
-        val cv = ContentValues().apply { put("reply_text", newReply.trim()) }
-        writableDatabase.update("voice_rules", cv, "id=?", arrayOf(id.toString())) > 0
+    fun updateVoiceRuleReplyById(
+        id: Long,
+        newReply: String,
+        changedBy: String = "GEMINI",
+        changeNote: String = "Actualizado vía comando IA"
+    ): Boolean = runCatching {
+        val db = writableDatabase
+        ensureVoiceRulesAuditColumns(db)
+        val cv = ContentValues().apply {
+            put("reply_text", newReply.trim())
+            put("changed_by", changedBy)
+            put("change_note", changeNote.trim())
+        }
+        db.update("voice_rules", cv, "id=?", arrayOf(id.toString())) > 0
     }.getOrDefault(false)
 
     fun countTable(table: String): Int = runCatching {
@@ -1312,5 +1402,95 @@ class VoiceHistoryDb(context: Context) : SQLiteOpenHelper(context, "lilyxm7_voic
         val db = writableDatabase
         ensureObdProbesTable(db)
         db.delete("obd_probes", "id = ?", arrayOf(id.toString()))
+    }
+
+    // --- Visor Genérico Paginado de TODAS las Tablas y Columnas ---
+
+    fun listAllUserTableNames(): List<String> = runCatching {
+        val db = readableDatabase
+        val out = mutableListOf<String>()
+        db.rawQuery(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'android_metadata' ORDER BY name",
+            null
+        ).use { c ->
+            while (c.moveToNext()) out.add(c.getString(0))
+        }
+        out
+    }.getOrDefault(emptyList())
+
+    fun queryTablePage(tableName: String, search: String, page: Int, pageSize: Int = 12): TablePageResult {
+        val safeTable = tableName.replace(Regex("[^a-zA-Z0-9_]"), "")
+        if (safeTable.isEmpty()) return TablePageResult(emptyList(), emptyList(), 0)
+        return runCatching {
+            val db = readableDatabase
+            val cols = mutableListOf<String>()
+            db.rawQuery("PRAGMA table_info(\"$safeTable\")", null).use { c ->
+                while (c.moveToNext()) cols.add(c.getString(1))
+            }
+            if (cols.isEmpty()) return@runCatching TablePageResult(emptyList(), emptyList(), 0)
+
+            val cleanSearch = search.trim()
+            val whereClause: String
+            val args: Array<String>?
+            if (cleanSearch.isNotEmpty()) {
+                val like = "%$cleanSearch%"
+                whereClause = "WHERE " + cols.joinToString(" OR ") { "CAST(\"$it\" AS TEXT) LIKE ?" }
+                args = Array(cols.size) { like }
+            } else {
+                whereClause = ""
+                args = null
+            }
+
+            val total = db.rawQuery("SELECT COUNT(*) FROM \"$safeTable\" $whereClause", args).use { c ->
+                if (c.moveToFirst()) c.getInt(0) else 0
+            }
+            val safePage = page.coerceAtLeast(0)
+            val offset = safePage * pageSize
+            val selectCols = listOf("rowid") + cols
+            val sql = "SELECT ${selectCols.joinToString(", ") { if (it == "rowid") "rowid" else "\"$it\"" }} " +
+                "FROM \"$safeTable\" $whereClause ORDER BY rowid DESC LIMIT $pageSize OFFSET $offset"
+            val rows = mutableListOf<List<String>>()
+            db.rawQuery(sql, args).use { c ->
+                while (c.moveToNext()) {
+                    val row = ArrayList<String>(selectCols.size)
+                    for (i in selectCols.indices) {
+                        row.add(c.getString(i) ?: "NULL")
+                    }
+                    rows.add(row)
+                }
+            }
+            TablePageResult(selectCols, rows, total)
+        }.getOrElse { TablePageResult(emptyList(), emptyList(), 0) }
+    }
+
+    fun updateGenericCell(
+        tableName: String,
+        rowId: String,
+        colName: String,
+        newVal: String,
+        auditBy: String = "USER",
+        auditNote: String = "Editado en Visor"
+    ): Boolean {
+        val safeTable = tableName.replace(Regex("[^a-zA-Z0-9_]"), "")
+        val safeCol = colName.replace(Regex("[^a-zA-Z0-9_]"), "")
+        if (safeTable.isEmpty() || safeCol.isEmpty() || safeCol == "rowid" || safeCol == "id") return false
+        return runCatching {
+            val db = writableDatabase
+            val cv = ContentValues().apply { put(safeCol, newVal) }
+            if (safeTable == "voice_rules" && safeCol != "changed_by" && safeCol != "change_note") {
+                ensureVoiceRulesAuditColumns(db)
+                cv.put("changed_by", auditBy)
+                cv.put("change_note", auditNote)
+            }
+            db.update(safeTable, cv, "rowid = ?", arrayOf(rowId)) > 0
+        }.getOrDefault(false)
+    }
+
+    fun deleteGenericRow(tableName: String, rowId: String): Boolean {
+        val safeTable = tableName.replace(Regex("[^a-zA-Z0-9_]"), "")
+        if (safeTable.isEmpty()) return false
+        return runCatching {
+            writableDatabase.delete(safeTable, "rowid = ?", arrayOf(rowId)) > 0
+        }.getOrDefault(false)
     }
 }

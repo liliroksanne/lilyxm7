@@ -53,6 +53,7 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
         fun onObdAuraChanged(rpm: Int?, speedKmh: Int?, coolantC: Int?)
         fun onMusicVisualFx(fxType: String, param: String, argInt: Int)
         fun onOpenMicRequested()
+        fun onSuddenSpeedChange(prevSpeed: Int, newSpeed: Int)
     }
 
     companion object {
@@ -157,43 +158,64 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
         lastUserVoiceMs = System.currentTimeMillis()
     }
 
-    fun triggerBoredomAndOpenMic() {
+    fun handleEventWithLearning(
+        eventKey: String,
+        geminiPrompt: String,
+        seedLocalReply: String,
+        openMicAfter: Boolean = false
+    ) {
         val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
         val key = prefs.getString("gemini_api_key", "")?.trim().orEmpty()
         val model = prefs.getString("gemini_model", GeminiClient.DEFAULT_MODEL)?.trim().orEmpty()
             .ifEmpty { GeminiClient.DEFAULT_MODEL }
         val promptMode = prefs.getBoolean("prompt_mode_enabled", false)
-        val silentMin = ((System.currentTimeMillis() - lastUserVoiceMs) / 60_000L).coerceAtLeast(4L)
-        val localFallbacks = listOf(
-            "¿Qué pedo Lily, no quieres hablar conmigo o qué? Ándale, te abro el micro, dime algo.",
-            "Oye Lily, ya me aburrí de que estés tan callada... ahí te va el micrófono, cotorréame.",
-            "¿No quieres platicar o qué onda? Ya te abrí el micro para que me digas algo."
-        )
-        val fallback = localFallbacks[kotlin.random.Random.nextInt(localFallbacks.size)]
-        val speakAndArm: (String) -> Unit = { line ->
-            openMicAfterSpeech = true
+        val normKey = eventKey.trim().lowercase(Locale.ROOT)
+
+        val speakLine: (String) -> Unit = { line ->
+            if (openMicAfter) {
+                openMicAfterSpeech = true
+            }
             speak(line)
-            if (!ttsReady || prefs.getBoolean("muted", false)) {
+            if (openMicAfter && (!ttsReady || prefs.getBoolean("muted", false))) {
                 openMicAfterSpeech = false
                 mainHandler.postDelayed({ uiListener?.onOpenMicRequested() }, 900L)
             }
         }
+
         if (promptMode && key.isNotEmpty()) {
-            val p = "Eres Alice en la Vitara de Lily. Lleva $silentMin minutos sin hablarte (suena: $currentSongTitle). " +
-                "Di 1 frase corta pícara y medio grosera de compas reclamándole que no quiere hablar contigo y avisándole que ya le abriste el micrófono."
-            GeminiClient.askDetailed(key, p, model) { reply, err ->
+            GeminiClient.askDetailed(key, geminiPrompt, model) { reply, err ->
                 mainHandler.post {
-                    if (!reply.isNullOrBlank()) {
-                        speakAndArm(reply)
+                    val clean = reply?.replace(Regex("\\[CMD:[^\\]]+]"), "")?.trim().orEmpty()
+                    if (clean.isNotEmpty()) {
+                        voiceDb.saveVoiceRule(normKey, normKey, clean, source = "GEMINI_EVENT")
+                        speakLine(clean)
                     } else {
-                        if (!err.isNullOrBlank()) appendLog("Aburrimiento Gemini ERROR: $err")
-                        speakAndArm(fallback)
+                        if (!err.isNullOrBlank()) appendLog("Evento Gemini ERROR ($normKey): $err")
+                        val learned = voiceDb.findVoiceRuleReply(normKey) ?: seedLocalReply.also {
+                            if (it.isNotBlank()) voiceDb.saveVoiceRule(normKey, normKey, it, source = "BOT_SEED")
+                        }
+                        if (learned.isNotBlank()) speakLine(learned)
                     }
                 }
             }
         } else {
-            speakAndArm(fallback)
+            val learned = voiceDb.findVoiceRuleReply(normKey) ?: seedLocalReply.also {
+                if (it.isNotBlank()) voiceDb.saveVoiceRule(normKey, normKey, it, source = "BOT_SEED")
+            }
+            if (learned.isNotBlank()) speakLine(learned)
         }
+    }
+
+    fun triggerBoredomAndOpenMic() {
+        val silentMin = ((System.currentTimeMillis() - lastUserVoiceMs) / 60_000L).coerceAtLeast(4L)
+        val p = "Eres Alice en la Vitara de Lily. Lleva $silentMin minutos sin hablarte (suena: $currentSongTitle). " +
+            "Di 1 frase corta pícara y medio grosera de compas reclamándole que no quiere hablar contigo y avisándole que ya le abriste el micrófono."
+        handleEventWithLearning(
+            eventKey = "evento aburrimiento",
+            geminiPrompt = p,
+            seedLocalReply = "¿Qué pedo Lily, no quieres hablar conmigo o qué? Ándale, te abro el micro, dime algo.",
+            openMicAfter = true
+        )
     }
 
     private val silenceAndPresenceRunnable = object : Runnable {
@@ -237,7 +259,8 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
                 }
             }
 
-            // 1) Si el avatar está en el celular dejando el CarPlay solo
+            val hopSec = prefs.getInt("avatar_hop_interval_sec", 180).coerceIn(20, 600)
+            // 1) Si el avatar está en el celular dejando el CarPlay solo (o si pidieron saltos constantes)
             if (isAvatarOnScanner && carplayServer.isConnected && kotlin.random.Random.nextFloat() < 0.55f) {
                 if (promptMode && key.isNotEmpty()) {
                     val p = "Eres Alice en el celular de Lily. Di en 1 frase corta graciosa que ya dejaste el CarPlay solo en el tablero y estás cotorreando desde el cel."
@@ -247,6 +270,10 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
                 } else if (!promptMode) {
                     speak("No ma, ya dejé el CarPlay solo allá en el tablero por andar aquí en tu cel, Lily.")
                 }
+            } else if (!isAvatarOnScanner && carplayServer.isConnected && hopSec <= 90 && kotlin.random.Random.nextFloat() < 0.45f) {
+                // Saltar temporalmente al escáner si Lily pidió que se mueva más seguido entre apps
+                tempCameForSpeech = true
+                moveAvatarToScanner("Me pasé rápido al cel nomás a saludar, ahorita me regreso al CarPlay.")
             } else if (now - lastUserVoiceMs >= 4 * 60_000L && now - lastSilenceQuipMs >= 5 * 60_000L) {
                 // 2) Silencio prolongado / aburrimiento: comentar ubicación o reclamar y abrir micrófono automático
                 lastSilenceQuipMs = now
@@ -267,7 +294,7 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
                     triggerBoredomAndOpenMic()
                 }
             }
-            mainHandler.postDelayed(this, 3 * 60_000L)
+            mainHandler.postDelayed(this, hopSec * 1000L)
         }
     }
 
@@ -282,6 +309,8 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
     private val tripZones = LinkedHashSet<String>()
     private val tripTracks = LinkedHashSet<String>()
     private var lastObdAuraPushMs = 0L
+    private var lastSpeedForDelta: Int? = null
+    private var lastSuddenSpeedMs = 0L
     var lastWeatherIsRain = false
         private set
     var lastWeatherIsNight = false
@@ -331,9 +360,10 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
                         uiListener?.onMusicVisualFx("CLONE", "", n)
                         if (carplayServer.isConnected) carplayServer.sendCommand("CLONE_AVATAR|$n")
                         if (shouldSpeak) {
-                            speakAliceEvent(
-                                "Acabas de clonarte en $n copias bailando al ritmo de '$currentSongTitle'. Di 1 frase corta graciosa sobre tus clones.",
-                                "¡Ya saqué $n clones a bailar contigo esta rola, Lily!"
+                            handleEventWithLearning(
+                                eventKey = "evento clones",
+                                geminiPrompt = "Acabas de clonarte en $n copias bailando al ritmo de '$currentSongTitle'. Di 1 frase corta graciosa sobre tus clones.",
+                                seedLocalReply = "¡Ya saqué $n clones a bailar contigo esta rola, Lily!"
                             )
                         }
                     }
@@ -353,9 +383,10 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
                             carplayServer.sendCommand("SHAPE|${spec.key}|1|$b64")
                         }
                         if (shouldSpeak) {
-                            speakAliceEvent(
-                                "Acabas de materializar y aventar un fractal/forma ASCII (${spec.title}) mientras suena '$currentSongTitle'. Di 1 frase corta pícara.",
-                                "Ahí te va un ${spec.title} ASCII volando al ritmo de la rola."
+                            handleEventWithLearning(
+                                eventKey = "evento fractal",
+                                geminiPrompt = "Acabas de materializar y aventar un fractal/forma ASCII (${spec.title}) mientras suena '$currentSongTitle'. Di 1 frase corta pícara.",
+                                seedLocalReply = "Ahí te va un ${spec.title} ASCII volando al ritmo de la rola."
                             )
                         }
                     }
@@ -364,9 +395,10 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
                         uiListener?.onMusicVisualFx("DBZ_AURA", "1", lvl)
                         if (carplayServer.isConnected) carplayServer.sendCommand("DBZ_AURA|1|$lvl")
                         if (shouldSpeak) {
-                            speakAliceEvent(
-                                "Se activó tu aura de Ki estilo Dragon Ball nivel $lvl por la música '$currentSongTitle'. Di 1 frase corta épica de anime.",
-                                "¡Subiendo el Ki al ritmo de esta rola, Lily!"
+                            handleEventWithLearning(
+                                eventKey = "evento ki dragon ball",
+                                geminiPrompt = "Se activó tu aura de Ki estilo Dragon Ball nivel $lvl por la música '$currentSongTitle'. Di 1 frase corta épica de anime.",
+                                seedLocalReply = "¡Subiendo el Ki al ritmo de esta rola, Lily!"
                             )
                         }
                     }
@@ -378,8 +410,21 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
 
     private fun scheduleNextMusicFx() {
         mainHandler.removeCallbacks(musicFxRunnable)
-        val delayMs = kotlin.random.Random.nextLong(28_000L, 48_000L + 1L)
+        val baseSec = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+            .getInt("music_fx_interval_sec", 38).coerceIn(10, 300)
+        val minMs = (baseSec * 800L).coerceAtLeast(8_000L)
+        val maxMs = (baseSec * 1250L).coerceAtLeast(minMs + 2_000L)
+        val delayMs = kotlin.random.Random.nextLong(minMs, maxMs + 1L)
         mainHandler.postDelayed(musicFxRunnable, delayMs)
+    }
+
+    fun rescheduleTimersFromPrefs() {
+        val hopSec = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+            .getInt("avatar_hop_interval_sec", 180).coerceIn(20, 600)
+        mainHandler.removeCallbacks(silenceAndPresenceRunnable)
+        mainHandler.postDelayed(silenceAndPresenceRunnable, hopSec * 1000L)
+        scheduleNextMusicFx()
+        scheduleNextMischief()
     }
 
     private val recentActionsLock = Any()
@@ -413,7 +458,8 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    @Volatile private var isTtsSpeaking = false
+    @Volatile var isTtsSpeaking = false
+        private set
     private val speechQueue = ArrayDeque<String>(4)
     @Volatile private var lastAutoEventMs = 0L
     @Volatile private var lastCarplayConnectMs = 0L
@@ -498,7 +544,11 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
 
     private fun scheduleNextMischief() {
         mainHandler.removeCallbacks(mischiefRunnable)
-        val delayMs = kotlin.random.Random.nextLong(8 * 60_000L, 14 * 60_000L + 1L)
+        val baseMin = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+            .getInt("mischief_interval_min", 10).coerceIn(1, 60)
+        val minMs = (baseMin * 45_000L).coerceAtLeast(45_000L)
+        val maxMs = (baseMin * 75_000L).coerceAtLeast(minMs + 15_000L)
+        val delayMs = kotlin.random.Random.nextLong(minMs, maxMs + 1L)
         mainHandler.postDelayed(mischiefRunnable, delayMs)
     }
 
@@ -1003,9 +1053,11 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
 
     private fun speakInternal(message: String, queueAdd: Boolean = false) {
         val now = System.currentTimeMillis()
+        val hopCooldownMs = (getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+            .getInt("avatar_hop_interval_sec", 180).coerceIn(20, 600) * 500L).coerceIn(15_000L, 240_000L)
         if (carplayServer.isConnected && !isAvatarOnScanner &&
-            now - lastRandomSpeechHopMs > 90_000L &&
-            kotlin.random.Random.nextFloat() < 0.25f
+            now - lastRandomSpeechHopMs > hopCooldownMs &&
+            kotlin.random.Random.nextFloat() < 0.30f
         ) {
             lastRandomSpeechHopMs = now
             tempCameForSpeech = true
@@ -1171,7 +1223,25 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
             if (zoneLabel.isNotEmpty() && !zoneLabel.startsWith("Ubicación no", ignoreCase = true) && tripZones.size < 8) {
                 tripZones.add(zoneLabel.take(36))
             }
+            val curSp = tel.speedKmh
+            if (curSp != null) {
+                val prevSp = lastSpeedForDelta
+                if (prevSp != null && kotlin.math.abs(curSp - prevSp) >= 14 && nowMs - lastSuddenSpeedMs >= 16_000L) {
+                    lastSuddenSpeedMs = nowMs
+                    uiListener?.onSuddenSpeedChange(prevSp, curSp)
+                    val dir = if (curSp > prevSp) "acelerón brusco de $prevSp a $curSp km/h" else "frenón brusco de $prevSp a $curSp km/h"
+                    if (!isTtsSpeaking) {
+                        handleEventWithLearning(
+                            eventKey = "evento cambio velocidad",
+                            geminiPrompt = "Eres Alice en la Vitara de Lily. Acaba de haber un $dir. Di 1 frase corta random y graciosa reaccionando (máx 14 palabras, sin markdown).",
+                            seedLocalReply = if (curSp > prevSp) "¡Órale Toretto, ese acelerón a $curSp estuvo cabrón!" else "¡Aguas con ese frenón, Lily, casi me voy al parabrisas!"
+                        )
+                    }
+                }
+                lastSpeedForDelta = curSp
+            }
         } else if (tripStartMs > 0L) {
+            lastSpeedForDelta = null
             saveCurrentTripIfActive(resetAfter = true)
         }
 

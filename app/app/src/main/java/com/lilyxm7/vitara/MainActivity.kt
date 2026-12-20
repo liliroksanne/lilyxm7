@@ -168,9 +168,11 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
     private var isDraggingVolume = false
     private var lastVolSendMs = 0L
     private var lastGForceMs = 0L
+    private var lastGForceSpokenMs = 0L
     private val sentShapesToCarplay = HashSet<String>()
     private var uiColorShiftRestoreRunnable: Runnable? = null
     private var lastFreqUiColorMs = 0L
+    private var lastUiFlashHex: String = ""
 
     private fun applyTemporaryUiColorShift(hex: String, durationMs: Long = 5_000L, syncCarplay: Boolean = true) {
         val accent = runCatching {
@@ -256,6 +258,111 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) {}
     }
 
+    private fun triggerRandomPhysicsUiChaos(sourceLabel: String) {
+        val pick = kotlin.random.Random.nextInt(7)
+        val over = android.view.animation.OvershootInterpolator(1.9f)
+        val bounce = android.view.animation.BounceInterpolator()
+        val btns = listOfNotNull(
+            if (::btnAvatarCtrl.isInitialized) btnAvatarCtrl else null,
+            if (::btnConfig.isInitialized) btnConfig else null,
+            if (::btnGeminiKey.isInitialized) btnGeminiKey else null,
+            if (::btnDb.isInitialized) btnDb else null,
+            if (::btnLab.isInitialized) btnLab else null,
+            if (::btnTheme.isInitialized) btnTheme else null,
+            if (::btnMute.isInitialized) btnMute else null,
+            if (::btnPrev.isInitialized) btnPrev else null,
+            if (::btnTogglePlay.isInitialized) btnTogglePlay else null,
+            if (::btnNext.isInitialized) btnNext else null,
+            if (::btnMic.isInitialized) btnMic else null
+        )
+        val cards = listOfNotNull(
+            if (::tempCard.isInitialized) tempCard else null,
+            if (::statsCard.isInitialized) statsCard else null,
+            if (::carplayCard.isInitialized) carplayCard else null
+        )
+        val rng = kotlin.random.Random
+        val carplayEffect = when (pick) {
+            0 -> {
+                // 1) Caída de botones con rebote
+                btns.forEachIndexed { idx, b ->
+                    b.animate().translationY(dp(rng.nextInt(110, 240)).toFloat()).rotation(rng.nextInt(-55, 56).toFloat())
+                        .setInterpolator(bounce).setStartDelay(idx * 20L).setDuration(520L).start()
+                }
+                mainHandler.postDelayed({
+                    btns.forEach { it.animate().translationY(0f).rotation(0f).setInterpolator(over).setStartDelay(0L).setDuration(460L).start() }
+                }, 2_800L)
+                "CARPLAY_BUTTONS_DROP"
+            }
+            1 -> {
+                // 2) Mover/intercambiar botones de posición
+                btns.forEachIndexed { idx, b ->
+                    val dx = dp(if (idx % 2 == 0) rng.nextInt(24, 58) else -rng.nextInt(24, 58)).toFloat()
+                    val dy = dp(rng.nextInt(-26, 27)).toFloat()
+                    b.animate().translationX(dx).translationY(dy).setInterpolator(over).setDuration(380L).start()
+                }
+                mainHandler.postDelayed({
+                    btns.forEach { it.animate().translationX(0f).translationY(0f).setInterpolator(over).setDuration(420L).start() }
+                }, 3_000L)
+                "CARPLAY_SWAP_PANELS"
+            }
+            2 -> {
+                // 3) Sacudida sísmica rápida
+                for (st in 0..6) {
+                    mainHandler.postDelayed({
+                        cards.forEach { c ->
+                            c.animate().translationX(dp(rng.nextInt(-26, 27)).toFloat()).translationY(dp(rng.nextInt(-18, 19)).toFloat())
+                                .rotation(rng.nextInt(-9, 10).toFloat()).setDuration(70L).start()
+                        }
+                    }, st * 80L)
+                }
+                mainHandler.postDelayed({
+                    cards.forEach { it.animate().translationX(0f).translationY(0f).rotation(0f).setDuration(320L).start() }
+                }, 650L)
+                "CARPLAY_GLITCH"
+            }
+            3 -> {
+                // 4) Inclinación loca de tarjetas
+                cards.forEachIndexed { idx, c ->
+                    c.animate().rotation(if (idx % 2 == 0) 14f else -14f).setInterpolator(over).setDuration(360L).start()
+                }
+                mainHandler.postDelayed({
+                    cards.forEach { it.animate().rotation(0f).setInterpolator(over).setDuration(420L).start() }
+                }, 2_800L)
+                "CARPLAY_TILT"
+            }
+            4 -> {
+                // 5) Botones flotantes Zero-G
+                btns.forEach { b ->
+                    b.animate().translationY(-dp(rng.nextInt(18, 54)).toFloat()).translationX(dp(rng.nextInt(-24, 25)).toFloat())
+                        .rotation(rng.nextInt(-24, 25).toFloat()).setInterpolator(over).setDuration(420L).start()
+                }
+                mainHandler.postDelayed({
+                    btns.forEach { it.animate().translationX(0f).translationY(0f).rotation(0f).setInterpolator(over).setDuration(460L).start() }
+                }, 2_900L)
+                "CARPLAY_BOUNCE"
+            }
+            5 -> {
+                // 6) Aplastón caricatura (Squash & Stretch)
+                if (::rootLayout.isInitialized) {
+                    rootLayout.animate().scaleX(1.12f).scaleY(0.66f).setInterpolator(over).setDuration(320L).start()
+                    mainHandler.postDelayed({
+                        rootLayout.animate().scaleX(1f).scaleY(1f).setInterpolator(over).setDuration(420L).start()
+                    }, 2_400L)
+                }
+                "CARPLAY_PULSE"
+            }
+            else -> {
+                // 7) Giro 360° en tarjeta CarPlay / Temp
+                val target = if (::carplayCard.isInitialized) carplayCard else cards.firstOrNull()
+                target?.animate()?.rotation(360f)?.setInterpolator(over)?.setDuration(720L)?.withEndAction {
+                    target.rotation = 0f
+                }?.start()
+                "CARPLAY_ROLL"
+            }
+        }
+        svc()?.carplayServer?.sendCommand("MISCHIEF|$carplayEffect|$sourceLabel")
+    }
+
     private fun triggerGForceReaction(latG: Float, lonG: Float, bumpG: Float, label: String) {
         val dx = dp((latG.coerceIn(-1.6f, 1.6f) * 34f).toInt()).toFloat()
         val dy = dp(((lonG + bumpG * 0.6f).coerceIn(-1.6f, 1.6f) * 28f).toInt()).toFloat()
@@ -279,7 +386,23 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
             triggerPhoneVibratePattern(longArrayOf(0L, 95L))
         }
         if (::invaderSpeechText.isInitialized) invaderSpeechText.text = "> 🏎 $label"
-        svc()?.carplayServer?.sendCommand("MISCHIEF|CARPLAY_TILT|$label")
+        triggerRandomPhysicsUiChaos(label)
+
+        val s = svc()
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        if (s != null && !s.isTtsSpeaking && nowMs - lastGForceSpokenMs >= 16_000L) {
+            lastGForceSpokenMs = nowMs
+            val isBump = kotlin.math.abs(bumpG) > 0.7f || label.contains("bache", ignoreCase = true)
+            val eventKey = if (isBump) "evento bache" else "evento maniobra g"
+            val seed = if (isBump) {
+                "¡Pinche bache cabrón, casi se me salen los ASCII!"
+            } else {
+                "¡Aguas con esa maniobra, Toretto!"
+            }
+            val p = "Eres Alice en la Vitara de Lily. Acaba de pasar un evento físico en el carro: '$label'. " +
+                "Di 1 frase corta random, graciosa y medio grosera de compas reaccionando (máximo 15 palabras, sin markdown)."
+            s.handleEventWithLearning(eventKey, p, seed)
+        }
     }
 
     private val requestMicPerm = registerForActivityResult(
@@ -1384,6 +1507,10 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         }
     }
 
+    override fun onSuddenSpeedChange(prevSpeed: Int, newSpeed: Int) {
+        triggerRandomPhysicsUiChaos("Cambio velocidad $prevSpeed -> $newSpeed km/h")
+    }
+
     override fun onOpenMicRequested() {
         if (isFinishing || isDestroyed || isListening) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -1459,20 +1586,25 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         if (::invaderSkullView.isInitialized && carplayLinked && carplayPlaying && bands.isNotEmpty()) {
             val avgEnergy = (bands.average().toFloat() / 99f).coerceIn(0f, 1f)
             invaderSkullView.updateAudioEnergy(avgEnergy)
-            val freqUiOn = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE).getBoolean("freq_ui_colors_enabled", true)
+            val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+            val freqUiOn = prefs.getBoolean("freq_ui_colors_enabled", true)
+            val uiCooldownSec = prefs.getInt("ui_flash_cooldown_sec", 3).coerceIn(1, 120)
             val nowMs = android.os.SystemClock.elapsedRealtime()
             val bass = bands.take(4).average()
-            if (freqUiOn && (avgEnergy >= 0.36f || bass >= 45.0) && nowMs >= lastFreqUiColorMs) {
-                val dur = kotlin.random.Random.nextLong(30_000L, 65_000L)
-                lastFreqUiColorMs = nowMs + dur + 4_000L
-                val mid = bands.drop(4).take(6).average()
-                val treble = bands.drop(10).average()
-                val hex = when {
-                    bass >= mid && bass >= treble -> "#FF2A6D"
-                    treble >= mid && treble >= bass -> "#2DE2E6"
-                    avgEnergy >= 0.58f -> "#C77DFF"
-                    else -> "#FFD166"
+            if (freqUiOn && (avgEnergy >= 0.14f || bass >= 16.0) && nowMs >= lastFreqUiColorMs) {
+                val dur = kotlin.random.Random.nextLong(650L, 1_450L)
+                lastFreqUiColorMs = nowMs + dur + (uiCooldownSec * 1000L)
+                val midW = bands.drop(4).take(6).average() * 1.40
+                val trebleW = bands.drop(10).average() * 1.75
+                val pool = listOf("#FF2A6D", "#2DE2E6", "#FFD166", "#C77DFF", "#39E5B6", "#FF6B35")
+                val candidate = when {
+                    trebleW > bass && trebleW > midW -> "#2DE2E6"
+                    midW > bass && midW > trebleW -> "#FFD166"
+                    avgEnergy >= 0.32f -> "#C77DFF"
+                    else -> "#FF2A6D"
                 }
+                val hex = if (candidate == lastUiFlashHex) pool.filter { it != lastUiFlashHex }.random() else candidate
+                lastUiFlashHex = hex
                 applyTemporaryUiColorShift(hex, dur, syncCarplay = true)
             }
         }
@@ -2298,14 +2430,15 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                 "- UI y Avatar: [CMD:THEME:DARK], [CMD:THEME:LIGHT], [CMD:RESTORE_UI], [CMD:AVATAR_TO_SCANNER], [CMD:AVATAR_TO_CARPLAY], [CMD:AVATAR_COLOR:0..4_o_#RRGGBB] (puedes elegir CUALQUIER color hex #RRGGBB!), [CMD:AVATAR_ZOOM:0..4], [CMD:UI_COLOR:#RRGGBB|duracionMs] (cambia temporalmente colores de ambas UIs y regresa al tema original)\n" +
                 "- Poderes Anime & Fractales: [CMD:DBZ_AURA:0..3] (0=off, 1=SSJ Dorado, 2=SSJ Blue, 3=Ultra Instinto), [CMD:ASCII_SHAPE:clave|1_o_0] (claves: sierpinski, mandelbrot, koch_star, spiral_galaxy, cube_3d, torus, diamond, sacred_hex; 1=aventar), [CMD:CLONE_GUESS:2..8] (clona en cel y CarPlay para adivinar quién es la real)\n" +
                 "- Animaciones (todas cuerpo completo, elige según emoción/plática/música): [CMD:ANIM_TALK:clip_id|AUTO_o_FULL_o_MEDIUM_o_FACE], [CMD:ANIM_IDLE:clip_id|ZOOM], [CMD:ANIM_DANCE:clip1,clip2|ZOOM], [CMD:ANIM_LEARN_SONG:clip1,clip2]\n" +
-                "- Variables y Bridge: [CMD:SET_VAR:clave=valor] (claves: dark_mode, prompt_mode_enabled, muted, logs_enabled, fan_alert_threshold, ascii_color_idx, ascii_zoom_idx), [CMD:INSPECT_STATE]\n" +
+                "- Variables y Bridge: [CMD:SET_VAR:clave=valor] (claves: dark_mode, prompt_mode_enabled, muted, logs_enabled, fan_alert_threshold, ascii_color_idx, ascii_zoom_idx, vib_intensity, vib_duration_scale, freq_ui_colors_enabled, gforce_live_enabled, ui_flash_cooldown_sec, avatar_hop_interval_sec, music_fx_interval_sec, mischief_interval_min), [CMD:INSPECT_STATE], [CMD:APP_NOTE_APPEND:nota] (si Lily te pide cambiar qué tan seguido haces algo — colores, saltos entre cel/CarPlay, efectos o travesuras — ajusta las variables de ritmo con SET_VAR y guárdalo en NotasApp)\n" +
                 "- SQLite CRUD: [CMD:DB_ADD_RULE:frase => respuesta], [CMD:DB_EDIT_RULE:id|respuesta], [CMD:DB_DEL_RULE:id], [CMD:DB_ADD_RADIO:INTRO_o_DROP|frase], [CMD:DB_DEL_RADIO:id], [CMD:DB_SET_FACT:rola|dato], [CMD:DB_DEL_FACT:id], [CMD:DB_SET_DANCE:clip|generos|1_o_0], [CMD:DB_DEL_LOG:id], [CMD:DB_ADD_SUGGESTION:area|sugerencia]\n" +
                 "- Memoria y Ubicación: [CMD:QUERY_MEMORY:diasAtras_o_all|palabra_clave] (usa esto cuando Lily pregunte qué hicieron ayer, antier o de qué hablaron antes para consultar SQLite voice_logs!). Ya tienes tu ubicación actual en el SNAPSHOT para comentarios no intrusivos.\n" +
-                "- Extras Vitara: [CMD:TRIP_SUMMARY] (resumen caja negra del viaje), [CMD:GEO_SAVE:lugar|recuerdo] (guarda recuerdo GPS en este punto), [CMD:PING_PONG:texto] (lanza diálogo volando del cel al CarPlay), [CMD:VIBRATE:intensidad_10_100|duracionMs] (vibra con fuerza y duración exacta), [CMD:CLONE_AVATAR:2..10] (clona el avatar en pantalla con bailes/tamaños random), [CMD:OBD_PROBE:pid_o_AT|descripcion] (consulta en tiempo real un PID/comando OBD2 extra de la Vitara, muestra popup temporal y guarda en BD si jaló; ej: 010F, 0111, 0142, 0100, ATRV)\n" +
+                "- Extras Vitara: [CMD:TRIP_SUMMARY] (resumen caja negra del viaje), [CMD:GEO_SAVE:lugar|recuerdo] (guarda recuerdo GPS en este punto), [CMD:PING_PONG:texto] (lanza diálogo volando del cel al CarPlay), [CMD:VIBRATE:intensidad_10_100|duracionMs] (vibra con fuerza y duración exacta), [CMD:CLONE_AVATAR:2..10] (clona el avatar en pantalla con bailes/tamaños random), [CMD:OBD_PROBE:pid_o_AT|descripcion] (consulta en tiempo real un PID/comando OBD2 extra de la Vitara, muestra popup temporal y guarda en BD si jaló; ej: 010F, 0111, 0142, 0100, ATRV), [CMD:TRIGGER_PHYSICS_CHAOS] (7 efectos random UI en cel+CarPlay), [CMD:BOREDOM_MIC] (simula aburrimiento y abre micrófono)\n" +
                 "- Travesuras Celular: [CMD:MISCHIEF:RANDOM], [CMD:MISCHIEF:INVADE], [CMD:MISCHIEF:GRAVITY], [CMD:MISCHIEF:VANISH], [CMD:MISCHIEF:PAUSE_PRANK], [CMD:MISCHIEF:DUCK_PRANK], [CMD:MISCHIEF:SHAKE], [CMD:MISCHIEF:ROLL], [CMD:MISCHIEF:THEME_FLASH], [CMD:MISCHIEF:MATRIX_SURGE], [CMD:MISCHIEF:VIBRATE], [CMD:MISCHIEF:TINY_ICONS], [CMD:MISCHIEF:TINY_TEXT], [CMD:MISCHIEF:GIANT_TEXT], [CMD:MISCHIEF:UPSIDE_DOWN_UI], [CMD:MISCHIEF:TILT_DRUNK], [CMD:MISCHIEF:RGB_STROBE], [CMD:MISCHIEF:HEARTBEAT_UI], [CMD:MISCHIEF:BUTTON_WAVE], [CMD:MISCHIEF:SWAP_CARDS], [CMD:MISCHIEF:SLIDE_LEFT_PEEK], [CMD:MISCHIEF:SLIDE_RIGHT_PEEK], [CMD:MISCHIEF:GHOST_BLINK], [CMD:MISCHIEF:FAKE_OVERHEAT], [CMD:MISCHIEF:FAKE_WARP_SPEED], [CMD:MISCHIEF:FAKE_BATTERY_LOW], [CMD:MISCHIEF:FAKE_HACK_STATUS], [CMD:MISCHIEF:TERMINAL_FLOOD], [CMD:MISCHIEF:MORSE_VIBRATE], [CMD:MISCHIEF:TRIPLE_BUZZ], [CMD:MISCHIEF:AVATAR_SPIN], [CMD:MISCHIEF:AVATAR_TINY], [CMD:MISCHIEF:AVATAR_GIANT], [CMD:MISCHIEF:AVATAR_MIRROR], [CMD:MISCHIEF:AVATAR_BOUNCE], [CMD:MISCHIEF:MIC_RUNAWAY], [CMD:MISCHIEF:PIXEL_SQUASH], [CMD:MISCHIEF:CARPLAY_CARD_HIDE], [CMD:MISCHIEF:UI_EXPLODE], [CMD:MISCHIEF:BUTTONS_FALL_OUT], [CMD:MISCHIEF:SCRAMBLE_LAYOUT], [CMD:MISCHIEF:EARTHQUAKE_CHAOS], [CMD:MISCHIEF:SPIRAL_VORTEX]\n" +
                 "- Travesuras CarPlay: [CMD:MISCHIEF:CARPLAY_GLITCH], [CMD:MISCHIEF:CARPLAY_PULSE], [CMD:MISCHIEF:CARPLAY_COLOR], [CMD:MISCHIEF:CARPLAY_ROLL], [CMD:MISCHIEF:CARPLAY_GRAVITY], [CMD:MISCHIEF:CARPLAY_TINY], [CMD:MISCHIEF:CARPLAY_UPSIDE_DOWN], [CMD:MISCHIEF:CARPLAY_MIRROR], [CMD:MISCHIEF:CARPLAY_BOUNCE], [CMD:MISCHIEF:CARPLAY_GHOST], [CMD:MISCHIEF:CARPLAY_TILT], [CMD:MISCHIEF:CARPLAY_SPIN_AVATAR], [CMD:MISCHIEF:CARPLAY_UI_EXPLODE], [CMD:MISCHIEF:CARPLAY_BUTTONS_DROP], [CMD:MISCHIEF:CARPLAY_SWAP_PANELS], [CMD:MISCHIEF:CARPLAY_VORTEX]\n" +
                 "- Utilidades: [CMD:MAPS:destino], [CMD:NEWS:zona], [CMD:FAN_THRESHOLD:78..100]\n" +
                 "REGLA DE TRAVESURAS: cualquier hackeo o travesura de UI es temporal y siempre regresan los controles; si Lily pide arreglar o regresar los controles usa [CMD:RESTORE_UI].\n" +
+                "AUTOMEJORA Y NOTAS: cuando Lily te corrija, te pida cambiar un ritmo/frecuencia o descubras un comando/PID útil, actualiza la BD ([CMD:DB_ADD_RULE:...], [CMD:DB_EDIT_RULE:id|resp|nota]) y deja nota persistente ([CMD:APP_NOTE_APPEND:...]) o idea ([CMD:DB_ADD_SUGGESTION:area|idea]) para recordarlo siempre.\n" +
                 "LÍMITES: no inventes sensores si dicen '--', no puedes modificar hardware OBD ni apagar el motor.\n" +
                 "Responde en 1 o 2 frases cortas naturales para hablar en voz alta (sin markdown ni emojis).\n" +
                 "SNAPSHOT EN VIVO:\n$snapshot\n" +
@@ -2460,6 +2593,15 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                     }
                 }
             }
+            upper == "TRIGGER_PHYSICS_CHAOS" -> triggerRandomPhysicsUiChaos("Gemini")
+            upper == "BOREDOM_MIC" -> service.triggerBoredomAndOpenMic()
+            upper.startsWith("APP_NOTE_APPEND:") -> {
+                val noteAdd = tag.substringAfter(":").trim()
+                if (noteAdd.isNotEmpty()) {
+                    val cur = AppStateBridge.getAppOverviewNote(this)
+                    AppStateBridge.saveAppOverviewNote(this, "$cur\n- [Alice]: $noteAdd")
+                }
+            }
             upper.startsWith("AVATAR_ZOOM:") -> {
                 val z = tag.substringAfter(":").trim().toIntOrNull()?.coerceIn(0, 4) ?: return
                 asciiZoomIdx = z
@@ -2543,10 +2685,12 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
             }
             upper.startsWith("DB_EDIT_RULE:") -> {
                 val payload = tag.substringAfter(":").trim()
-                val id = payload.substringBefore("|").trim().toLongOrNull()
-                val newRep = payload.substringAfter("|", "").trim()
+                val parts = payload.split("|", limit = 3)
+                val id = parts.getOrNull(0)?.trim()?.toLongOrNull()
+                val newRep = parts.getOrNull(1)?.trim().orEmpty()
+                val note = parts.getOrNull(2)?.trim().orEmpty().ifEmpty { "Actualizado vía Gemini" }
                 if (id != null && newRep.isNotEmpty()) {
-                    service.voiceDb.updateVoiceRuleReplyById(id, newRep)
+                    service.voiceDb.updateVoiceRuleReplyById(id, newRep, changedBy = "GEMINI", changeNote = note)
                 }
             }
             upper.startsWith("DB_DEL_RULE:") -> {
@@ -2775,22 +2919,42 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         val lastSelfMs = prefs.getLong("last_self_learn_ms", 0L)
         if (now - lastSelfMs > 4 * 60 * 60_000L) {
             prefs.edit().putLong("last_self_learn_ms", now).apply()
-            val selfPrompt = "Eres Alice, alma atrapada en el sistema Android de tu mejor amiga Lily en su Vitara 2008 (mexicana, pícara, medio grosera de compas). " +
-                "Genera 5 pares nuevos de frases que te diría Lily sobre música, manejo, tráfico o cotorreo y tu respuesta corta. " +
-                "Formato exacto (5 líneas, sin numerar ni markdown): frase => respuesta"
+            val snapshot = AppStateBridge.buildGeminiContextSnapshot(this, service)
+            val selfPrompt = "Eres Alice en la Vitara 2008 de Lily. Contexto:\n$snapshot\n" +
+                "Automejora (cuidando tokens): genera 4 pares nuevos de comandos/reacciones útiles (pueden incluir [CMD:CLONE_AVATAR:4], [CMD:DBZ_AURA:1], [CMD:ASCII_SHAPE:mandelbrot|1], [CMD:UI_COLOR:#2DE2E6|1200], [CMD:TRIP_SUMMARY], [CMD:TRIGGER_PHYSICS_CHAOS], [CMD:SET_VAR:...]) y 1 nota corta para NotasApp.\n" +
+                "Formato exacto (sin markdown):\n" +
+                "frase => respuesta_con_o_sin_CMD\n" +
+                "NOTA: texto corto de aprendizaje o preferencia para recordar"
             GeminiClient.askDetailed(key, selfPrompt, model) { out, err ->
                 if (!out.isNullOrBlank()) {
+                    var added = 0
                     out.lines().forEach { line ->
-                        val parts = line.split("=>", limit = 2)
-                        if (parts.size == 2) {
-                            val q = parts[0].trim(' ', '-', '*', '"', '\'')
-                            val a = parts[1].trim(' ', '"', '\'')
-                            val qNorm = normalize(q)
-                            if (qNorm.isNotBlank() && a.isNotBlank()) {
-                                service.voiceDb.saveVoiceRule(q, qNorm, a, source = "GEMINI_SELF")
+                        val trimmed = line.trim()
+                        if (trimmed.startsWith("NOTA:", ignoreCase = true)) {
+                            val noteText = trimmed.substringAfter(":").trim()
+                            if (noteText.isNotEmpty()) {
+                                val cur = AppStateBridge.getAppOverviewNote(this)
+                                AppStateBridge.saveAppOverviewNote(this, "$cur\n- [Auto]: $noteText")
+                            }
+                        } else {
+                            val parts = trimmed.split("=>", limit = 2)
+                            if (parts.size == 2) {
+                                val q = parts[0].trim(' ', '-', '*', '"', '\'')
+                                val a = parts[1].trim(' ', '"', '\'')
+                                val qNorm = normalize(q)
+                                if (qNorm.isNotBlank() && a.isNotBlank()) {
+                                    service.voiceDb.saveVoiceRule(
+                                        q, qNorm, a,
+                                        source = "GEMINI_SELF",
+                                        changedBy = "GEMINI_SELF",
+                                        changeNote = "Automejora periódica"
+                                    )
+                                    added++
+                                }
                             }
                         }
                     }
+                    if (added > 0) service.logEvent("Self-learn OK: $added reglas + nota ($model)")
                 } else if (!err.isNullOrBlank()) {
                     service.logEvent("Self-learn Gemini ERROR: $err")
                 }
@@ -3210,6 +3374,12 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         }
 
         // --- TAB 1: ESCÁNER (de lo más nuevo arriba a lo más viejo abajo) ---
+        addLabBtn(scannerTabContainer, "📊 Visor Completo SQLite (Tablas, Columnas, Paginado)") {
+            showFullSqliteTableViewerDialog("voice_rules")
+        }
+        addLabBtn(scannerTabContainer, "🎲 Probar 7 Efectos Random UI (Bache / Vel)") {
+            triggerRandomPhysicsUiChaos("Prueba random de bache/velocidad")
+        }
         addLabBtn(scannerTabContainer, "🥱 Probar Aburrimiento + Abrir Mic") {
             svc()?.triggerBoredomAndOpenMic()
         }
@@ -3733,6 +3903,31 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                 val v = value.toIntOrNull()?.coerceIn(50, 250) ?: return
                 savePref { putInt("vib_duration_scale", v) }
             }
+            "freq_ui_colors_enabled" -> {
+                savePref { putBoolean("freq_ui_colors_enabled", boolVal) }
+            }
+            "gforce_live_enabled" -> {
+                savePref { putBoolean("gforce_live_enabled", boolVal) }
+            }
+            "ui_flash_cooldown_sec" -> {
+                val v = value.toIntOrNull()?.coerceIn(1, 120) ?: return
+                savePref { putInt("ui_flash_cooldown_sec", v) }
+            }
+            "avatar_hop_interval_sec" -> {
+                val v = value.toIntOrNull()?.coerceIn(20, 600) ?: return
+                savePref { putInt("avatar_hop_interval_sec", v) }
+                service?.rescheduleTimersFromPrefs()
+            }
+            "music_fx_interval_sec" -> {
+                val v = value.toIntOrNull()?.coerceIn(10, 300) ?: return
+                savePref { putInt("music_fx_interval_sec", v) }
+                service?.rescheduleTimersFromPrefs()
+            }
+            "mischief_interval_min" -> {
+                val v = value.toIntOrNull()?.coerceIn(1, 60) ?: return
+                savePref { putInt("mischief_interval_min", v) }
+                service?.rescheduleTimersFromPrefs()
+            }
         }
         service?.recordRecentAction("Var $key=$value")
     }
@@ -3764,6 +3959,199 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         mainHandler.postDelayed({
             if (dlg.isShowing && !isFinishing && !isDestroyed) dlg.dismiss()
         }, 6_500L)
+    }
+
+    private fun showFullSqliteTableViewerDialog(initialTable: String = "voice_rules") {
+        val db = svc()?.voiceDb ?: VoiceHistoryDb(this)
+        val tables = db.listAllUserTableNames()
+        if (tables.isEmpty()) {
+            Toast.makeText(this, "No hay tablas en SQLite", Toast.LENGTH_SHORT).show()
+            return
+        }
+        var currentTable = if (initialTable in tables) initialTable else tables.first()
+        var currentSearch = ""
+        var currentPage = 0
+        val pageSize = 12
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        val tableSpinner = Spinner(this).apply {
+            val labels = tables.map { "$it (${db.countTable(it)})" }
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, labels)
+            setSelection(tables.indexOf(currentTable).coerceAtLeast(0), false)
+        }
+        val searchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        val etSearch = EditText(this).apply {
+            hint = "Buscar en cualquier columna..."
+            textSize = 12f
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnSearch = Button(this).apply { text = "🔍"; textSize = 11f; isAllCaps = false }
+        val btnClear = Button(this).apply { text = "✖"; textSize = 11f; isAllCaps = false }
+        searchRow.addView(etSearch); searchRow.addView(btnSearch); searchRow.addView(btnClear)
+
+        val pageRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, dp(4))
+        }
+        val btnPrev = Button(this).apply { text = "◀ Ant"; textSize = 11f; isAllCaps = false }
+        val tvPageInfo = TextView(this).apply {
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnNext = Button(this).apply { text = "Sig ▶"; textSize = 11f; isAllCaps = false }
+        pageRow.addView(btnPrev); pageRow.addView(tvPageInfo); pageRow.addView(btnNext)
+
+        val tableContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val hScroll = android.widget.HorizontalScrollView(this).apply { addView(tableContainer) }
+        val vScroll = ScrollView(this).apply {
+            addView(hScroll)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(340))
+        }
+
+        root.addView(tableSpinner)
+        root.addView(searchRow)
+        root.addView(pageRow)
+        root.addView(vScroll)
+
+        lateinit var renderPage: () -> Unit
+
+        fun openRowActions(cols: List<String>, row: List<String>) {
+            val rowId = row.firstOrNull() ?: return
+            val editableCols = cols.filter { it != "rowid" && it != "id" }
+            if (editableCols.isEmpty()) return
+            val options = editableCols.map { "✏ Editar: $it" } + "🗑 Eliminar registro (rowid=$rowId)"
+            AlertDialog.Builder(this)
+                .setTitle("$currentTable [rowid=$rowId]")
+                .setItems(options.toTypedArray()) { _, which ->
+                    if (which == editableCols.size) {
+                        db.deleteGenericRow(currentTable, rowId)
+                        renderPage()
+                    } else {
+                        val col = editableCols[which]
+                        val colIdx = cols.indexOf(col)
+                        val curVal = row.getOrNull(colIdx).orEmpty()
+                        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(8), dp(14), 0) }
+                        val valIn = EditText(this).apply { setText(if (curVal == "NULL") "" else curVal) }
+                        val noteIn = EditText(this).apply { hint = "Nota de cambio (opcional)" }
+                        box.addView(valIn)
+                        if (currentTable == "voice_rules") box.addView(noteIn)
+                        AlertDialog.Builder(this)
+                            .setTitle("Editar $currentTable.$col")
+                            .setView(box)
+                            .setPositiveButton("Guardar") { _, _ ->
+                                val note = noteIn.text.toString().trim().ifEmpty { "Editado en Visor SQLite" }
+                                db.updateGenericCell(currentTable, rowId, col, valIn.text.toString(), auditBy = "USER", auditNote = note)
+                                renderPage()
+                            }
+                            .setNegativeButton("Cancelar", null)
+                            .show()
+                    }
+                }
+                .setNegativeButton("Cerrar", null)
+                .show()
+        }
+
+        renderPage = {
+            tableContainer.removeAllViews()
+            val res = db.queryTablePage(currentTable, currentSearch, currentPage, pageSize)
+            val totalPages = ((res.totalCount + pageSize - 1) / pageSize).coerceAtLeast(1)
+            if (currentPage >= totalPages) currentPage = totalPages - 1
+            tvPageInfo.text = "Pág ${currentPage + 1}/$totalPages (${res.totalCount})"
+            btnPrev.isEnabled = currentPage > 0
+            btnNext.isEnabled = (currentPage + 1) < totalPages
+
+            if (res.columns.isNotEmpty()) {
+                val hdrRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setBackgroundColor(Color.parseColor(if (isDark) "#221C3E" else "#E6DFFF"))
+                    setPadding(dp(4), dp(5), dp(4), dp(5))
+                }
+                for (c in res.columns) {
+                    hdrRow.addView(TextView(this).apply {
+                        text = c
+                        textSize = 11f
+                        typeface = Typeface.MONOSPACE
+                        setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                        width = if (c == "rowid" || c == "id") dp(56) else dp(145)
+                        setPadding(dp(4), dp(2), dp(6), dp(2))
+                    })
+                }
+                tableContainer.addView(hdrRow)
+
+                res.rows.forEachIndexed { idx, row ->
+                    val rowView = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        setBackgroundColor(
+                            Color.parseColor(
+                                if (idx % 2 == 0) (if (isDark) "#120E24" else "#FAF8FF")
+                                else (if (isDark) "#191430" else "#EFEAFF")
+                            )
+                        )
+                        setPadding(dp(4), dp(6), dp(4), dp(6))
+                        setOnClickListener { openRowActions(res.columns, row) }
+                    }
+                    row.forEachIndexed { cIdx, cell ->
+                        val colName = res.columns[cIdx]
+                        rowView.addView(TextView(this).apply {
+                            text = cell.replace("\n", " ").take(90)
+                            textSize = 10.5f
+                            typeface = Typeface.MONOSPACE
+                            width = if (colName == "rowid" || colName == "id") dp(56) else dp(145)
+                            maxLines = 2
+                            setPadding(dp(4), dp(2), dp(6), dp(2))
+                        })
+                    }
+                    tableContainer.addView(rowView)
+                }
+            }
+        }
+
+        tableSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p0: android.widget.AdapterView<*>?, p1: View?, pos: Int, p3: Long) {
+                currentTable = tables[pos]
+                currentPage = 0
+                renderPage()
+            }
+            override fun onNothingSelected(p0: android.widget.AdapterView<*>?) {}
+        }
+        btnSearch.setOnClickListener {
+            currentSearch = etSearch.text.toString()
+            currentPage = 0
+            renderPage()
+        }
+        btnClear.setOnClickListener {
+            etSearch.setText("")
+            currentSearch = ""
+            currentPage = 0
+            renderPage()
+        }
+        btnPrev.setOnClickListener {
+            if (currentPage > 0) {
+                currentPage--
+                renderPage()
+            }
+        }
+        btnNext.setOnClickListener {
+            currentPage++
+            renderPage()
+        }
+
+        renderPage()
+        AlertDialog.Builder(this)
+            .setTitle("📊 Visor SQLite Completo (Toca fila para editar)")
+            .setView(root)
+            .setNegativeButton("Cerrar", null)
+            .show()
     }
 
     private fun showStateAndDbInspectorDialog() {
@@ -3866,6 +4254,9 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                 }
                 1 -> {
                     subRow.visibility = View.VISIBLE
+                    listBox.addView(makeMiniBtn("📊 Abrir Visor Completo (Todas las Tablas / Columnas)") {
+                        showFullSqliteTableViewerDialog(selectedTable)
+                    })
                     listOf("voice_rules", "voice_logs", "radio_phrases", "track_facts", "dance_rules", "app_suggestions").forEach { tbl ->
                         val short = when (tbl) {
                             "app_suggestions" -> "ideas"
@@ -4150,6 +4541,13 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(8), dp(12), dp(6))
         }
+        val btnFullViewer = Button(this).apply {
+            text = "📊 Visor Completo SQLite (Todas las Tablas / Columnas)"
+            isAllCaps = false
+            textSize = 11.5f
+            setOnClickListener { showFullSqliteTableViewerDialog("voice_rules") }
+        }
+        root.addView(btnFullViewer)
         val tabRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val filterRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
