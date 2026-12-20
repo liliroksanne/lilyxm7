@@ -23,8 +23,8 @@ OUT_KT = Path(r"C:\Git\lilyxm7\app\app\src\main\java\com\lilyxm7\vitara\AvatarGi
 OUT_MON_KT = Path(r"C:\Git\moncarplay\app\src\main\java\com\lilyroksanne\mon\AvatarGifData.kt")
 
 ASCII_RAMP = " .:-=+*#%@AYys"
-MAX_COLS = 72
-MAX_ROWS = 52
+MAX_COLS = 104
+MAX_ROWS = 76
 CHAR_ASPECT = 0.54  # ancho/alto típico de fuente monospace
 
 
@@ -162,8 +162,14 @@ def convert_all(scanner_only: bool = False):
     assets_out = OUT_KT.parents[4] / "assets" / "avatar_clips.dat"
     assets_out.parent.mkdir(parents=True, exist_ok=True)
     raw_json = json.dumps(clip_records, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    assets_out.write_bytes(gzip.compress(raw_json, compresslevel=9))
+    compressed = gzip.compress(raw_json, compresslevel=9)
+    assets_out.write_bytes(compressed)
     print(f"Generado asset comprimido: {assets_out} ({len(clip_records)} clips, {assets_out.stat().st_size // 1024} KB)")
+    if not scanner_only:
+        mon_assets_out = OUT_MON_KT.parents[4] / "assets" / "avatar_clips.dat"
+        mon_assets_out.parent.mkdir(parents=True, exist_ok=True)
+        mon_assets_out.write_bytes(compressed)
+        print(f"Copiado asset a MonCarPlay: {mon_assets_out}")
 
     body = '''import android.content.Context
 import org.json.JSONArray

@@ -15,6 +15,9 @@ object GeminiClient {
 
     const val DEFAULT_MODEL = "gemini-2.5-flash-lite"
 
+    @Volatile
+    var onTokenUsage: ((model: String, promptTokens: Int, outputTokens: Int, totalTokens: Int, promptPreview: String) -> Unit)? = null
+
     val AVAILABLE_MODELS = listOf(
         "gemini-2.5-flash-lite",
         "gemini-2.5-flash",
@@ -163,6 +166,10 @@ object GeminiClient {
                         })
                     })
                 })
+                put("generationConfig", JSONObject().apply {
+                    put("maxOutputTokens", 260)
+                    put("temperature", 0.85)
+                })
             }
 
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
@@ -181,6 +188,13 @@ object GeminiClient {
             }
 
             val json = JSONObject(raw)
+            val usage = json.optJSONObject("usageMetadata")
+            if (usage != null) {
+                val pTok = usage.optInt("promptTokenCount", 0)
+                val oTok = usage.optInt("candidatesTokenCount", 0)
+                val tTok = usage.optInt("totalTokenCount", pTok + oTok)
+                onTokenUsage?.invoke(model, pTok, oTok, tTok, prompt.take(90))
+            }
             val text = json.getJSONArray("candidates")
                 .getJSONObject(0)
                 .getJSONObject("content")

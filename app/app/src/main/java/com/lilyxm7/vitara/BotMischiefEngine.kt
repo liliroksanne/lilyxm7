@@ -247,7 +247,16 @@ object BotMischiefEngine {
         list
     }
 
-    fun pickNextDailyAction(context: Context): MischiefAction {
+    fun isCarplayOnly(action: MischiefAction): Boolean {
+        return action.effect.name.startsWith("CARPLAY_") ||
+            action.effect == MischiefEffect.INVADE_SCANNER ||
+            action.effect == MischiefEffect.PAUSE_PRANK ||
+            action.effect == MischiefEffect.DUCK_PRANK ||
+            action.title.contains("CarPlay", ignoreCase = true) ||
+            action.title.contains("estéreo", ignoreCase = true)
+    }
+
+    fun pickNextDailyAction(context: Context, carplayConnected: Boolean = true): MischiefAction {
         val prefs = context.getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         val savedDay = prefs.getString("mischief_date", "")
@@ -257,10 +266,11 @@ object BotMischiefEngine {
             mutableSetOf()
         }
 
-        val candidates = allActions.filter { !usedSet.contains(it.id.toString()) }
+        val allowed = if (carplayConnected) allActions else allActions.filter { !isCarplayOnly(it) }
+        val candidates = allowed.filter { !usedSet.contains(it.id.toString()) }
         val pool = if (candidates.isEmpty()) {
             usedSet.clear()
-            allActions
+            allowed
         } else candidates
 
         val chosen = pool[Random.nextInt(pool.size)]

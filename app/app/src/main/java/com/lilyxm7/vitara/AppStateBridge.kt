@@ -26,10 +26,13 @@ object AppStateBridge {
         - LilyXM7 (celular Samsung Galaxy S25 Ultra de Lily) funciona como escáner OBD2 en tiempo real (VLinker FS USB OTG) + servidor TCP (puerto 8790) + cerebro de voz/IA (Alice).
         - MonCarPlay (pantalla del estéreo/tablet en el tablero, conectada por hotspot) reproduce la música local MP3, muestra el arte de álbum en ruido ASCII, barras FFT magenta/cyan y el avatar ASCII de Alice.
         
-        2. PERSONALIDAD Y MODOS DE VOZ:
+        2. PERSONALIDAD, VOZ Y MODOS DE ENTRADA:
         - Alice es un alma atrapada en sistemas Android dentro de la Vitara de su mejor amiga Lily: mexicana, pícara, sarcástica pero leal y útil.
         - MODO PROMPT ON (Full Gemini): Gemini controla voz, saludos, cambios de rola, locución Vitara FM, comentarios de tráfico, travesuras, variables y CRUD SQLite.
         - MODO PROMPT OFF (Modo Bot local): usa reglas aprendidas en SQLite (similitud >= 70%), comandos locales, locutor RadioDjEngine y contexto en vivo (CarPlay, volumen, rola, avatar, OBD) sin llamar a Gemini (salvo botón DATO).
+        - MODO ESCRITO OFFLINE (⌨): si no hay internet o falla el reconocimiento de voz por red, se abre un popup terminal para escribir comandos/mensajes; también disponible siempre con el botón ⌨ o manteniendo presionado HABLAR.
+        - SÍMBOLOS ASCII VARIADOS: [CMD:ASCII_CHARSET:CLASSIC|CYBER|RUNES|KATANA|HEARTS|BINARY|chars] cambia los caracteres del avatar, álbum y formas ASCII en cel + CarPlay.
+        - REGLA DE AUDIO DUCKING: al hablar Alice (TTS) o abrir micrófono, envía DUCK:1 para bajar suavemente la música (no al mínimo) y DEBE restaurar con DUCK:0. Volumen controlado por dispositivo (STREAM_MUSIC); al mover la barra de volumen Alice solo opina ocasionalmente.
         
         3. AVATAR ASCII Y VISUALES:
         - Avatar ASCII basado en clips/poses reales (idle, talk, dance), con zoom dinámico, cámara lateral, lluvia ASCII de materialización, fantasmas de transición y transferencia entre CarPlay ↔ Celular.
@@ -54,7 +57,8 @@ object AppStateBridge {
         - Fuerzas G / baches / cambios bruscos de velocidad: 7 efectos random de UI en cel + CarPlay + reacciones aprendidas.
         - Ping-Pong Dual-Screen con camuflaje ASCII, explosiones MIDI + vibración controlable (intensidad/duración).
         - Clima/noche ASCII en fondo, aburrimiento con apertura automática de micrófono.
-        - LÍMITE ESTRICTO: NO cambiar ascii_density en cel ni en CarPlay.
+        - REGLA DE DENSIDAD/DETALLE ASCII: escala 1..10 donde 10 = máximo detalle (default) y 1 = menos detalle. La IA puede jugar temporalmente con [CMD:AVATAR_DENSITY:nivel] solo bajando hasta 3 puntos respecto al valor guardado y regresando automáticamente al valor guardado (sin sobrescribirlo).
+        - REGLA DE TRAVESURAS CARPLAY: nunca ejecutar travesuras de CarPlay cuando carplay_connected=false.
     """.trimIndent()
 
     fun getAppOverviewNote(context: Context): String {
@@ -80,7 +84,7 @@ object AppStateBridge {
             AppVarEntry("muted", "Voz silenciada (muted)", prefs.getBoolean("muted", false).toString(), "bool"),
             AppVarEntry("logs_enabled", "Logs activos (logs_enabled)", prefs.getBoolean("logs_enabled", true).toString(), "bool"),
             AppVarEntry("fan_alert_threshold", "Umbral ventilador °C", fanThresh.toString(), "int"),
-            AppVarEntry("ascii_density", "Densidad ASCII (1-10)", prefs.getInt("ascii_density", 2).coerceIn(1, 10).toString(), "int"),
+            AppVarEntry("ascii_density", "Densidad ASCII (1-10)", prefs.getInt("ascii_density", 10).coerceIn(1, 10).toString(), "int"),
             AppVarEntry("ascii_color_idx", "Color ASCII (0-4)", prefs.getInt("ascii_color_idx", 0).coerceIn(0, 4).toString(), "int"),
             AppVarEntry("ascii_zoom_idx", "Zoom ASCII (0-4)", prefs.getInt("ascii_zoom_idx", 0).coerceIn(0, 4).toString(), "int"),
             AppVarEntry("vib_intensity", "Intensidad Vibración (10-100%)", prefs.getInt("vib_intensity", 85).coerceIn(10, 100).toString(), "int"),
@@ -120,7 +124,7 @@ object AppStateBridge {
             append("muted=${prefs.getBoolean("muted", false)}, ")
             append("logs=${prefs.getBoolean("logs_enabled", true)}, ")
             append("fan=${prefs.getInt("fan_alert_threshold", 87)}°C, ")
-            append("ascii=(dens:${prefs.getInt("ascii_density", 2)},clr:${prefs.getInt("ascii_color_idx", 0)},zoom:${prefs.getInt("ascii_zoom_idx", 0)}), ")
+            append("ascii=(dens:${prefs.getInt("ascii_density", 10)},clr:${prefs.getInt("ascii_color_idx", 0)},zoom:${prefs.getInt("ascii_zoom_idx", 0)}), ")
             append("avatarEn=${if (service.isAvatarOnScanner) "CELULAR" else "CARPLAY"}, ")
             append("travesurasHoy=${BotMischiefEngine.getTodayUsedCount(context)}/100")
         }
@@ -165,7 +169,7 @@ object AppStateBridge {
         return "App=LilyXM7(OBD2 Vitara 2008 + VLinker FS) <-> MonCarPlay(puerto 8790, música MP3, FFT, avatar ASCII)\n" +
             "NotasApp=[$appNotesCompact]\n" +
             "Hora=$timeStr | Ubicación=${LocationContextHelper.currentLocationSummary} | Clima=(lluvia=${service.lastWeatherIsRain},noche=${service.lastWeatherIsNight}) | Vars=[$varsCompact, freqUi=${prefs.getBoolean("freq_ui_colors_enabled", true)}, gForce=${prefs.getBoolean("gforce_live_enabled", true)}, vib=${prefs.getInt("vib_intensity", 85)}%/${prefs.getInt("vib_duration_scale", 120)}%, ritmo=(uiFlash:${prefs.getInt("ui_flash_cooldown_sec", 3)}s, hop:${prefs.getInt("avatar_hop_interval_sec", 180)}s, musicFx:${prefs.getInt("music_fx_interval_sec", 38)}s, mischief:${prefs.getInt("mischief_interval_min", 10)}m)] | OBD=[$obdCompact] | CarPlay=[$carplayCompact]\n" +
-            "SQLite=[voice_rules:$rulesCount, voice_logs:$logsCount, radio_phrases:$radioCount, track_facts:$factsCount, dance_rules:$danceCount, app_suggestions:${suggList.size}+, fft_tracks:$fftCount, trips:${db.listTripLogs(20).size}, geo:${db.listGeoMemories().size}, shapes:${db.listAsciiShapes().size}]\n" +
+            "SQLite=[voice_rules:$rulesCount, voice_logs:$logsCount, radio_phrases:$radioCount, track_facts:$factsCount, dance_rules:$danceCount, app_suggestions:${suggList.size}+, fft_tracks:$fftCount, trips:${db.listTripLogs(20).size}, geo:${db.listGeoMemories().size}, shapes:${db.listAsciiShapes().size}] | TokensGemini=[${db.getGeminiTokenSummary()}]\n" +
             "OBD_PIDs_extra_OK: $workedProbes\n" +
             "Últimos turnos hoy: ${db.getRecentTurnsSummary(4)}\n" +
             "Muestra voice_rules: $recentRules\n" +

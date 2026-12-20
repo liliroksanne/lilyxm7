@@ -102,6 +102,8 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
     private lateinit var btnMute: Button
     private lateinit var btnTestVoice: Button
     private lateinit var btnMic: Button
+    private lateinit var btnTypeCmd: Button
+    private var densityPlayRunnable: Runnable? = null
     private lateinit var btnPrev: Button
     private lateinit var btnTogglePlay: Button
     private lateinit var btnNext: Button
@@ -602,7 +604,11 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
             isClickable = false
             isFocusable = false
         }
-        asciiBackdrop = AsciiRainBackdropView(this)
+        val savedCharsetStartup = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+            .getString("ascii_charset", "")?.trim().orEmpty()
+        asciiBackdrop = AsciiRainBackdropView(this).apply {
+            if (savedCharsetStartup.isNotEmpty()) setAsciiSymbolPreset(savedCharsetStartup)
+        }
         scrollView = ScrollView(this).apply { isFillViewport = true }
         rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -633,7 +639,7 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
             R.drawable.lily_idle_5
         )
         val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
-        asciiDensity = prefs.getInt("ascii_density", 2).coerceIn(1, 10)
+        asciiDensity = prefs.getInt("ascii_density", 10).coerceIn(1, 10)
         asciiColorIdx = prefs.getInt("ascii_color_idx", 0).coerceIn(0, 4)
         asciiZoomIdx = prefs.getInt("ascii_zoom_idx", 0).coerceIn(0, 4)
         val zoomVals = floatArrayOf(0f, 1.0f, 1.45f, 1.85f, 2.25f)
@@ -651,6 +657,7 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
             setImageFrames(avatarFrames)
             setAsciiDensity(asciiDensity)
             setZoomLevel(zoomVals[asciiZoomIdx])
+            if (savedCharsetStartup.isNotEmpty()) setAsciiSymbolPreset(savedCharsetStartup)
             setAnimationRunning(true)
         }
         cyberHudView = CyberTelemetryHudView(this).apply {
@@ -731,9 +738,13 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         btnAsciiColor = makePillButton("CLR:${colorNames[asciiColorIdx]}") {
             animateTap(it)
             asciiColorIdx = (asciiColorIdx + 1) % colorNames.size
-            savePref { putInt("ascii_color_idx", asciiColorIdx) }
+            savePref {
+                putInt("ascii_color_idx", asciiColorIdx)
+                putString("custom_avatar_hex", "")
+            }
             btnAsciiColor.text = "CLR:${colorNames[asciiColorIdx]}"
             applyAsciiColorPalette()
+            svc()?.carplayServer?.sendCommand("AVATAR_COLOR_IDX|$asciiColorIdx")
         }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6) }
         btnAsciiZoom = makePillButton("ZOOM:${zoomNames[asciiZoomIdx]}") {
             animateTap(it)
@@ -867,6 +878,9 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
             muted = !muted
             savePref { putBoolean("muted", muted) }
             btnMute.text = if (muted) "🔇" else "🔊"
+            if (muted) {
+                svc()?.stopSpeaking()
+            }
         }.apply { (layoutParams as LinearLayout.LayoutParams).marginStart = dp(4) }
         header.addView(titleText)
         header.addView(btnAvatarCtrl)
@@ -997,10 +1011,29 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
             onHablarClicked()
         }.apply {
             textSize = 15f
+            setOnLongClickListener {
+                animateTap(it)
+                svc()?.stopSpeaking()
+                showTextCommandPopup("Comando o mensaje escrito para Alice:")
+                true
+            }
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                dp(54),
+                1f
+            )
+        }
+        btnTypeCmd = makeActionButton("⌨") {
+            animateTap(it)
+            svc()?.stopSpeaking()
+            MidiFeedback.playMicStart()
+            showTextCommandPopup("Escribe tu comando o mensaje para Alice:")
+        }.apply {
+            textSize = 18f
+            layoutParams = LinearLayout.LayoutParams(
+                dp(58),
                 dp(54)
-            ).apply { topMargin = dp(8) }
+            ).apply { leftMargin = dp(6) }
         }
 
         nowPlayingText.setOnClickListener { showTracksCatalogDialog() }
@@ -1116,9 +1149,18 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         }
 
         (carplayCard.layoutParams as LinearLayout.LayoutParams).topMargin = dp(4)
+        val micRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+            addView(btnMic)
+            addView(btnTypeCmd)
+        }
         invaderOverlay.addView(carplayCard)
         invaderOverlay.addView(btnPromptMode)
-        invaderOverlay.addView(btnMic)
+        invaderOverlay.addView(micRow)
 
         sliderCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1431,7 +1473,7 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         asciiBackdrop.setMusicState(playing, title)
         if (::invaderOverlay.isInitialized && invaderOverlay.visibility == View.VISIBLE) {
             val genre = svc()?.availableTracks?.firstOrNull { it.title.equals(title, ignoreCase = true) }?.genre
-            invaderSkullView.setAllowedDances(svc()?.voiceDb?.allowedDanceClipsForGenre(genre))
+            invaderSkullView.setAllowedDances(svc()?.voiceDb?.allowedDanceClipsForGenre("${genre.orEmpty()} $title".trim()))
             invaderSkullView.setMusicDance(playing, genre)
         }
         carplayPlaying = playing
@@ -1494,6 +1536,11 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
     }
 
     override fun onMusicVisualFx(fxType: String, param: String, argInt: Int) {
+        if (fxType == "CHARSET") {
+            if (::invaderSkullView.isInitialized) invaderSkullView.setAsciiSymbolPreset(param)
+            if (::asciiBackdrop.isInitialized) asciiBackdrop.setAsciiSymbolPreset(param)
+            return
+        }
         if (!::invaderSkullView.isInitialized) return
         if (svc()?.isAvatarOnScanner == false) return
         when (fxType) {
@@ -2041,7 +2088,123 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         }
     }
 
+    private fun hasInternetConnection(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return false
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    private fun showTextCommandPopup(subtitle: String = "Escribe tu comando o mensaje para Alice:") {
+        val bgHex = if (isDark) "#0B0914" else "#F6F3FF"
+        val barHex = if (isDark) "#17132B" else "#E9E3FF"
+        val borderHex = if (isDark) "#39E5B6" else "#0A9C6D"
+        val textHex = if (isDark) "#E9E4FF" else "#19142C"
+        val accentHex = if (isDark) "#FF2A6D" else "#D91B5C"
+        val hintHex = if (isDark) "#8F87B3" else "#6E6591"
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor(bgHex))
+                setStroke(dp(2), Color.parseColor(borderHex))
+                cornerRadius = dp(10).toFloat()
+            }
+        }
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor(barHex))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        topBar.addView(TextView(this).apply {
+            text = "● ● ●  "
+            textSize = 11f
+            setTextColor(Color.parseColor(accentHex))
+        })
+        topBar.addView(TextView(this).apply {
+            text = "lily@vitara:~$ comando escrito"
+            textSize = 12f
+            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+            setTextColor(Color.parseColor(borderHex))
+        })
+        box.addView(topBar)
+
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        body.addView(TextView(this).apply {
+            text = subtitle
+            textSize = 12.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(textHex))
+            setPadding(0, 0, 0, dp(8))
+        })
+        val input = EditText(this).apply {
+            hint = "Ej: pon rola, qué temperatura trae, baja volumen..."
+            setHintTextColor(Color.parseColor(hintHex))
+            setTextColor(Color.parseColor(textHex))
+            textSize = 14f
+            typeface = Typeface.MONOSPACE
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEND
+            setSingleLine(true)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor(barHex))
+                setStroke(dp(1), Color.parseColor(borderHex))
+                cornerRadius = dp(6).toFloat()
+            }
+        }
+        body.addView(input)
+        box.addView(body)
+
+        val dlg = AlertDialog.Builder(this)
+            .setView(box)
+            .setPositiveButton("ENVIAR") { _, _ ->
+                val typed = input.text.toString().trim()
+                if (typed.isNotEmpty()) {
+                    svc()?.markUserSpoke()
+                    MidiFeedback.playMicOk()
+                    showVoicePopup("Escribiste:", "“$typed”", confirmTrack = null)
+                    handleVoiceCommand(typed)
+                }
+            }
+            .setNegativeButton("CANCELAR") { _, _ ->
+                MidiFeedback.playMicCancel()
+            }
+            .create()
+
+        input.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEND) {
+                val typed = input.text.toString().trim()
+                dlg.dismiss()
+                if (typed.isNotEmpty()) {
+                    svc()?.markUserSpoke()
+                    MidiFeedback.playMicOk()
+                    showVoicePopup("Escribiste:", "“$typed”", confirmTrack = null)
+                    handleVoiceCommand(typed)
+                }
+                true
+            } else {
+                false
+            }
+        }
+
+        dlg.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dlg.show()
+        input.requestFocus()
+    }
+
     private fun onHablarClicked() {
+        if (!hasInternetConnection() || !SpeechRecognizer.isRecognitionAvailable(this)) {
+            svc()?.stopSpeaking()
+            MidiFeedback.playMicStart()
+            showTextCommandPopup("Sin internet — escribe tu comando o mensaje para Alice:")
+            return
+        }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
         ) {
@@ -2116,13 +2279,12 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                     val isNetErr = error == SpeechRecognizer.ERROR_NETWORK ||
                         error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
                         error == SpeechRecognizer.ERROR_SERVER
-                    if (isNetErr && !preferOffline) {
-                        Toast.makeText(this@MainActivity, "Sin red, reintentando voz offline...", Toast.LENGTH_SHORT).show()
-                        startVoiceRecognition(preferOffline = true)
-                        return
-                    }
                     MidiFeedback.playMicCancel()
                     svc()?.carplayServer?.let { if (it.isConnected) it.sendCommand("DUCK:0") }
+                    if (isNetErr) {
+                        showTextCommandPopup("Sin internet para voz ($errLabel) — escríbelo aquí:")
+                        return
+                    }
                     if (error != SpeechRecognizer.ERROR_CLIENT) {
                         Toast.makeText(this@MainActivity, "🎙 $errLabel", Toast.LENGTH_SHORT).show()
                     }
@@ -2346,6 +2508,26 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                     service.speak(reply)
                 }
             }
+            cmd.contains("baila") || cmd.contains("baile") -> {
+                val matched = service.voiceDb.allowedDanceClipsForGenre(cmd)
+                val allEnabled = service.voiceDb.listDanceRules().filter { it.enabled }.map { it.clipName }.toSet()
+                if (matched.isNotEmpty() && matched.size < allEnabled.size) {
+                    val list = matched.toList()
+                    if (::invaderSkullView.isInitialized) {
+                        invaderSkullView.setClipOverride("dance", list, "AUTO")
+                        invaderSkullView.setMusicDance(true, cmd)
+                    }
+                    if (server.isConnected) {
+                        server.sendCommand("DANCES|${list.joinToString(",")}")
+                    }
+                    val reply = "Va, ahí te va ese bailecito (${list.first().replace(Regex("\\d+$"), "")})."
+                    service.voiceDb.log(raw, reply, "LOCAL", true)
+                    showVoicePopup("Alice · Baile", reply, confirmTrack = null)
+                    service.speak(reply)
+                } else {
+                    askSmartBotOrGemini(raw, cmd, service)
+                }
+            }
             else -> {
                 val explicitSong = cmd.startsWith("pon ") || cmd.startsWith("ponme ") ||
                     cmd.startsWith("reproduce ") || cmd.startsWith("toca ") ||
@@ -2427,7 +2609,7 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                 "Hablas como mexicana de compas: eres pícara, sarcástica, medio grosera de cariño con Lily, pero súper leal y útil. " +
                 "TIENES CONTROL REAL Y TOTAL DE LA APP, SUS VARIABLES, EL CARPLAY Y LA BASE SQLITE. Si Lily te pide 'hackea la app', 'haz una travesura', 'cambia una variable', 'agrega/edita/borra un registro', 'mueve el carplay', 'cambia el color', 'cambia la rola', 'invade mi celular', 'baila', etc., SÍ PUEDES hacerlo y DEBES incluir las etiquetas exactas al final de tu respuesta:\n" +
                 "- Música CarPlay: [CMD:PLAY], [CMD:PAUSE], [CMD:TOGGLE], [CMD:NEXT], [CMD:PREV], [CMD:VOL:0..100], [CMD:PLAY_SONG:nombre], [CMD:TRACK_FACT], [CMD:DJ_DROP]\n" +
-                "- UI y Avatar: [CMD:THEME:DARK], [CMD:THEME:LIGHT], [CMD:RESTORE_UI], [CMD:AVATAR_TO_SCANNER], [CMD:AVATAR_TO_CARPLAY], [CMD:AVATAR_COLOR:0..4_o_#RRGGBB] (puedes elegir CUALQUIER color hex #RRGGBB!), [CMD:AVATAR_ZOOM:0..4], [CMD:UI_COLOR:#RRGGBB|duracionMs] (cambia temporalmente colores de ambas UIs y regresa al tema original)\n" +
+                "- UI y Avatar: [CMD:THEME:DARK], [CMD:THEME:LIGHT], [CMD:RESTORE_UI], [CMD:AVATAR_TO_SCANNER], [CMD:AVATAR_TO_CARPLAY], [CMD:AVATAR_COLOR:0..4_o_#RRGGBB] (puedes elegir CUALQUIER color hex #RRGGBB!), [CMD:AVATAR_DENSITY:nivel] (solo puedes bajar temporalmente hasta 3 niveles respecto al guardado; regresa solo), [CMD:ASCII_CHARSET:CLASSIC_o_CYBER_o_RUNES_o_KATANA_o_HEARTS_o_BINARY_o_simbolos] (cambia los símbolos ASCII del avatar, álbum y formas!), [CMD:AVATAR_ZOOM:0..4], [CMD:UI_COLOR:#RRGGBB|duracionMs] (cambia temporalmente colores de ambas UIs y regresa al tema original)\n" +
                 "- Poderes Anime & Fractales: [CMD:DBZ_AURA:0..3] (0=off, 1=SSJ Dorado, 2=SSJ Blue, 3=Ultra Instinto), [CMD:ASCII_SHAPE:clave|1_o_0] (claves: sierpinski, mandelbrot, koch_star, spiral_galaxy, cube_3d, torus, diamond, sacred_hex; 1=aventar), [CMD:CLONE_GUESS:2..8] (clona en cel y CarPlay para adivinar quién es la real)\n" +
                 "- Animaciones (todas cuerpo completo, elige según emoción/plática/música): [CMD:ANIM_TALK:clip_id|AUTO_o_FULL_o_MEDIUM_o_FACE], [CMD:ANIM_IDLE:clip_id|ZOOM], [CMD:ANIM_DANCE:clip1,clip2|ZOOM], [CMD:ANIM_LEARN_SONG:clip1,clip2]\n" +
                 "- Variables y Bridge: [CMD:SET_VAR:clave=valor] (claves: dark_mode, prompt_mode_enabled, muted, logs_enabled, fan_alert_threshold, ascii_color_idx, ascii_zoom_idx, vib_intensity, vib_duration_scale, freq_ui_colors_enabled, gforce_live_enabled, ui_flash_cooldown_sec, avatar_hop_interval_sec, music_fx_interval_sec, mischief_interval_min), [CMD:INSPECT_STATE], [CMD:APP_NOTE_APPEND:nota] (si Lily te pide cambiar qué tan seguido haces algo — colores, saltos entre cel/CarPlay, efectos o travesuras — ajusta las variables de ritmo con SET_VAR y guárdalo en NotasApp)\n" +
@@ -2533,20 +2715,56 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
             upper == "AVATAR_TO_SCANNER" -> service.moveAvatarToScanner(null)
             upper == "AVATAR_TO_CARPLAY" -> service.moveAvatarToCarplay(null)
             upper.startsWith("AVATAR_DENSITY:") -> {
-                // Bloqueado para Gemini por preferencia del usuario (solo manual en UI)
+                val raw = tag.substringAfter(":").trim().toIntOrNull()
+                val saved = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+                    .getInt("ascii_density", 10).coerceIn(1, 10)
+                val minAllowed = (saved - 3).coerceAtLeast(1)
+                val tempDensity = when {
+                    raw == null -> minAllowed
+                    raw < 0 -> (saved + raw).coerceIn(minAllowed, saved)
+                    else -> raw.coerceIn(minAllowed, saved)
+                }
+                if (tempDensity != saved) {
+                    densityPlayRunnable?.let { mainHandler.removeCallbacks(it) }
+                    if (::invaderSkullView.isInitialized) invaderSkullView.setAsciiDensity(tempDensity)
+                    if (::asciiDensityLabel.isInitialized) asciiDensityLabel.text = "DENS:$tempDensity/10 (IA)"
+                    service.carplayServer.sendCommand("AVATAR_DENSITY|$tempDensity")
+                    val r = Runnable {
+                        val curSaved = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+                            .getInt("ascii_density", 10).coerceIn(1, 10)
+                        asciiDensity = curSaved
+                        if (::invaderSkullView.isInitialized) invaderSkullView.setAsciiDensity(curSaved)
+                        if (::asciiDensityLabel.isInitialized) asciiDensityLabel.text = "DENS:$curSaved/10"
+                        svc()?.carplayServer?.sendCommand("AVATAR_DENSITY|$curSaved")
+                    }
+                    densityPlayRunnable = r
+                    mainHandler.postDelayed(r, 6_500L)
+                }
             }
             upper.startsWith("AVATAR_COLOR:") -> {
                 val rawVal = tag.substringAfter(":").trim()
                 val idx = rawVal.toIntOrNull()
                 if (idx != null) {
                     asciiColorIdx = idx.coerceIn(0, 4)
-                    savePref { putInt("ascii_color_idx", asciiColorIdx) }
+                    savePref {
+                        putInt("ascii_color_idx", asciiColorIdx)
+                        putString("custom_avatar_hex", "")
+                    }
                     applyAsciiColorPalette()
+                    service.carplayServer.sendCommand("AVATAR_COLOR_IDX|$asciiColorIdx")
                 } else {
                     val hex = if (rawVal.startsWith("#")) rawVal else "#$rawVal"
+                    savePref { putString("custom_avatar_hex", hex) }
                     if (::invaderSkullView.isInitialized) invaderSkullView.setCustomHexColor(hex)
                     service.carplayServer.sendCommand("AVATAR_COLOR|$hex")
                 }
+            }
+            upper.startsWith("ASCII_CHARSET:") -> {
+                val cs = tag.substringAfter(":").trim().ifEmpty { "CLASSIC" }
+                savePref { putString("ascii_charset", cs) }
+                if (::invaderSkullView.isInitialized) invaderSkullView.setAsciiSymbolPreset(cs)
+                if (::asciiBackdrop.isInitialized) asciiBackdrop.setAsciiSymbolPreset(cs)
+                service.carplayServer.sendCommand("ASCII_CHARSET|$cs")
             }
             upper.startsWith("DBZ_AURA:") -> {
                 val lvl = tag.substringAfter(":").trim().toIntOrNull() ?: 1
@@ -2759,9 +2977,14 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                 val clipPart = payload.substringBefore("|").trim()
                 val zoomPart = payload.substringAfter("|", "AUTO").trim().uppercase(Locale.ROOT)
                 val clips = clipPart.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-                if (clips.isNotEmpty() && ::invaderSkullView.isInitialized) {
-                    invaderSkullView.setClipOverride("dance", clips, zoomPart)
-                    invaderSkullView.setMusicDance(true, null)
+                if (clips.isNotEmpty()) {
+                    if (::invaderSkullView.isInitialized) {
+                        invaderSkullView.setClipOverride("dance", clips, zoomPart)
+                        invaderSkullView.setMusicDance(true, null)
+                    }
+                    if (service.carplayServer.isConnected) {
+                        service.carplayServer.sendCommand("DANCES|${clips.joinToString(",")}")
+                    }
                 }
             }
             upper.startsWith("ANIM_LEARN_SONG:") -> {
@@ -2861,9 +3084,9 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                     "CARPLAY_VORTEX" -> BotMischiefEngine.allActions[63]
                     else -> if (kind.startsWith("ID:")) {
                         val id = kind.substringAfter("ID:").toIntOrNull()?.coerceIn(0, BotMischiefEngine.allActions.lastIndex)
-                        if (id != null) BotMischiefEngine.allActions[id] else BotMischiefEngine.pickNextDailyAction(this)
+                        if (id != null) BotMischiefEngine.allActions[id] else BotMischiefEngine.pickNextDailyAction(this, service.carplayServer.isConnected)
                     } else {
-                        BotMischiefEngine.pickNextDailyAction(this)
+                        BotMischiefEngine.pickNextDailyAction(this, service.carplayServer.isConnected)
                     }
                 }
                 service.triggerMischief(action, silent = true)
@@ -3269,12 +3492,63 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
             setTypeface(null, Typeface.BOLD)
             setPadding(0, dp(10), 0, dp(4))
         }
+        val db = svc()?.voiceDb ?: VoiceHistoryDb(this)
+        val usage = db.getGeminiUsageReport()
+        val usageCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor(if (isDark) "#17132B" else "#F2EEFF"))
+                setStroke(dp(1), Color.parseColor(if (isDark) "#39E5B6" else "#0A9C6D"))
+                cornerRadius = dp(8).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        usageCard.addView(TextView(this).apply {
+            text = "💰 Consumo de Tokens & Cuota (~MXN)"
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isDark) "#39E5B6" else "#0A9C6D"))
+        })
+        usageCard.addView(TextView(this).apply {
+            text = String.format(
+                Locale.US,
+                "Hoy: %d llamadas · %,d tokens · ~\$%.4f MXN\n" +
+                    "Total: %d llamadas · %,d tok (in:%,d / out:%,d)\n" +
+                    "Costo aprox.: ~\$%.4f MXN (~\$%.5f USD)\n" +
+                    "Ref. \$20 MXN/USD · En tier gratuito AI Studio es \$0.",
+                usage.callsToday, usage.totalToday, usage.costMxnToday,
+                usage.callsAll, usage.totalAll, usage.inAll, usage.outAll,
+                usage.costMxnAll, usage.costUsdAll
+            )
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(if (isDark) "#E9E4FF" else "#19142C"))
+            setPadding(0, dp(4), 0, dp(6))
+        })
+
+        var dlgRef: AlertDialog? = null
+        val btnViewTokens = Button(this).apply {
+            text = "📊 Ver tabla de tokens (SQLite)"
+            isAllCaps = false
+            textSize = 11.5f
+            setOnClickListener {
+                dlgRef?.dismiss()
+                showFullSqliteTableViewerDialog("gemini_token_usage")
+            }
+        }
+        usageCard.addView(btnViewTokens)
+
         container.addView(lblModel)
         container.addView(modelRow)
         container.addView(lblToken)
         container.addView(input)
+        container.addView(usageCard)
 
-        AlertDialog.Builder(this)
+        val dlg = AlertDialog.Builder(this)
             .setTitle("Configuración IA (Gemini)")
             .setView(container)
             .setPositiveButton("Guardar") { _, _ ->
@@ -3294,7 +3568,9 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                 showInjectKnowledgeDialog()
             }
             .setNegativeButton("Cancelar", null)
-            .show()
+            .create()
+        dlgRef = dlg
+        dlg.show()
     }
 
     private fun showBotLabDialog() {
@@ -3648,8 +3924,18 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                     }.setNegativeButton("Cancelar", null).show()
             }
         }
+        addLabBtn(scannerTabContainer, "🔤 Cambiar símbolos ASCII (Avatar/Álbum/Formas)") {
+            val presets = listOf("CYBER", "RUNES", "KATANA", "HEARTS", "BINARY", "CLASSIC")
+            val cur = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE).getString("ascii_charset", "CLASSIC") ?: "CLASSIC"
+            val next = presets[(presets.indexOf(cur.uppercase(Locale.ROOT)) + 1) % presets.size]
+            savePref { putString("ascii_charset", next) }
+            if (::invaderSkullView.isInitialized) invaderSkullView.setAsciiSymbolPreset(next)
+            if (::asciiBackdrop.isInitialized) asciiBackdrop.setAsciiSymbolPreset(next)
+            svc()?.carplayServer?.sendCommand("ASCII_CHARSET|$next")
+            Toast.makeText(this, "Símbolos ASCII: $next", Toast.LENGTH_SHORT).show()
+        }
         addLabBtn(scannerTabContainer, "🎲 Lanzar acción random (no repite hoy)") {
-            val action = BotMischiefEngine.pickNextDailyAction(this)
+            val action = BotMischiefEngine.pickNextDailyAction(this, svc()?.carplayServer?.isConnected == true)
             svc()?.triggerMischief(action)
         }
         addLabBtn(scannerTabContainer, "💥 Explosión Total de UI") {
@@ -4662,7 +4948,7 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                                         val cName = pts[0].trim().lowercase(Locale.ROOT)
                                         val gen = pts[1].trim().lowercase(Locale.ROOT)
                                         val en = pts[2].trim().startsWith("1")
-                                        if (cName.startsWith("dance")) {
+                                        if (cName.isNotBlank()) {
                                             db.updateDanceRule(cName, gen, en)
                                             upd++
                                         }
@@ -5390,6 +5676,14 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
 
     private fun applyAsciiColorPalette() {
         if (!::invaderSkullView.isInitialized) return
+        val savedHex = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+            .getString("custom_avatar_hex", "")?.trim().orEmpty()
+        if (savedHex.isNotEmpty()) {
+            runCatching {
+                invaderSkullView.setCustomHexColor(savedHex)
+                return
+            }
+        }
         when (asciiColorIdx) {
             1 -> invaderSkullView.setCustomPalette(if (isDark) "#00FF41" else "#007F24", if (isDark) "#008F11" else "#00A82D", isDark)
             2 -> invaderSkullView.setCustomPalette(if (isDark) "#FF2A6D" else "#B80D48", if (isDark) "#8A2BE2" else "#9333EA", isDark)
@@ -5489,6 +5783,7 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         styleButton(btnTracks, playerBtnFill, playerBtnBorder, playerBtnText, 0)
         styleButton(btnFact, playerBtnFill, playerBtnBorder, playerBtnText, 0)
         styleButton(btnMic, playerBtnFill, playerBtnBorder, playerBtnText, 0)
+        styleButton(btnTypeCmd, playerBtnFill, playerBtnBorder, playerBtnText, 0)
         styleButton(btnConnect, cardAlt, cyan, cyan, 10)
         styleButton(btnDisconnect, cardAlt, magenta, magenta, 10)
         styleButton(btnSim, cardAlt, gold, gold, 10)

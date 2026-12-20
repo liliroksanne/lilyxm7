@@ -123,7 +123,7 @@ data class TablePageResult(
  * frases de radio, datos de canciones, reglas de baile, catálogo/situaciones de animaciones,
  * sugerencias de mejora, caché FFT, formas/fractales ASCII, sondas OBD2 y respaldo completo.
  */
-class VoiceHistoryDb(context: Context) : SQLiteOpenHelper(context, "lilyxm7_voice.db", null, 11) {
+class VoiceHistoryDb(context: Context) : SQLiteOpenHelper(context, "lilyxm7_voice.db", null, 12) {
     private val appContext = context.applicationContext
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -194,7 +194,9 @@ class VoiceHistoryDb(context: Context) : SQLiteOpenHelper(context, "lilyxm7_voic
             Triple("clonate", "¡A sus órdenes! Ahorita saco mis clones en pantalla. [CMD:CLONE_AVATAR:4]", "Regla inicial de acción"),
             Triple("pon aura dragon ball", "¡Subiendo el Ki al máximo! [CMD:DBZ_AURA:1]", "Regla inicial de poder DBZ"),
             Triple("avienta un fractal", "¡Ahí te va un fractal ASCII! [CMD:ASCII_SHAPE:mandelbrot|1]", "Regla inicial de fractal"),
-            Triple("resumen del viaje", "Consultando la caja negra de tu viaje, Lily. [CMD:TRIP_SUMMARY]", "Regla inicial de caja negra")
+            Triple("resumen del viaje", "Consultando la caja negra de tu viaje, Lily. [CMD:TRIP_SUMMARY]", "Regla inicial de caja negra"),
+            Triple("sin internet", "Sin internet uso el popup escrito (⌨) para que me escribas comandos en corto.", "Regla inicial de modo escrito offline"),
+            Triple("se quedo bajada la musica", "Restaurando audio de cabina por si se quedó en ducking.", "Regla inicial de restauración de audio DUCK:0")
         )
         for ((trig, rep, note) in defaults) {
             val cv = ContentValues().apply {
@@ -280,21 +282,44 @@ class VoiceHistoryDb(context: Context) : SQLiteOpenHelper(context, "lilyxm7_voic
     }
 
     private fun seedDefaultDanceRules(db: SQLiteDatabase) {
-        val count = runCatching {
-            db.rawQuery("SELECT COUNT(*) FROM dance_rules", null).use { c ->
-                if (c.moveToFirst()) c.getInt(0) else 0
-            }
-        }.getOrDefault(0)
-        if (count > 0) return
-
+        runCatching {
+            db.execSQL("DELETE FROM dance_rules WHERE clip_name IN ('dance1','dance2','dance3','dance4','dance5','dance6','dance7')")
+        }
         val defaults = listOf(
-            "dance1" to "pop,latin,cumbia,rock,edm,hiphop,chill",
-            "dance2" to "pop,latin,cumbia",
-            "dance3" to "rock,metal,punk,pop",
-            "dance4" to "edm,house,techno,electronica",
-            "dance5" to "hiphop,rap,trap,reggaeton,urbano",
-            "dance6" to "cumbia,salsa,latin,pop",
-            "dance7" to "chill,balada,pop,rock"
+            "synthdark01" to "synth,synthdark,dark,oscuro,cyberpunk,nocturno,electronica,synthwave,darkwave",
+            "synthdark02" to "synth,synthdark,dark,oscuro,cyberpunk,nocturno,electronica,synthwave,darkwave",
+            "synthdark03" to "synth,synthdark,dark,oscuro,cyberpunk,nocturno,electronica,synthwave,darkwave",
+            "synthdark04" to "synth,synthdark,dark,oscuro,cyberpunk,nocturno,electronica,synthwave,darkwave",
+            "synthdark05" to "synth,synthdark,dark,oscuro,cyberpunk,nocturno,electronica,synthwave,darkwave",
+            "synthdark06" to "synth,synthdark,dark,oscuro,cyberpunk,nocturno,electronica,synthwave,darkwave",
+            "synthdark07" to "synth,synthdark,dark,oscuro,cyberpunk,nocturno,electronica,synthwave,darkwave",
+            "cumbia01" to "cumbia,latino,salsa,sonidero,fiesta",
+            "cumbia02" to "cumbia,latino,salsa,sonidero,fiesta",
+            "cumbia03" to "cumbia,latino,salsa,sonidero,fiesta",
+            "rock01" to "rock,metal,punk,alternativo,grunge,indie",
+            "rock02" to "rock,metal,punk,alternativo,grunge,indie",
+            "rock03" to "rock,metal,punk,alternativo,grunge,indie",
+            "rock04" to "rock,metal,punk,alternativo,grunge,indie",
+            "rock05" to "rock,metal,punk,alternativo,grunge,indie",
+            "rock06" to "rock,metal,punk,alternativo,grunge,indie",
+            "rock07" to "rock,metal,punk,alternativo,grunge,indie",
+            "highenergy01" to "edm,house,techno,electronica,dance,trance,euforico",
+            "highenergy02" to "edm,house,techno,electronica,dance,trance,euforico",
+            "highenergy03" to "edm,house,techno,electronica,dance,trance,euforico",
+            "highenergy04" to "edm,house,techno,electronica,dance,trance,euforico",
+            "highenergy05" to "edm,house,techno,electronica,dance,trance,euforico",
+            "highenergy06" to "edm,house,techno,electronica,dance,trance,euforico",
+            "highenergy07" to "edm,house,techno,electronica,dance,trance,euforico",
+            "intense01" to "hiphop,rap,trap,reggaeton,urbano,intenso",
+            "intense02" to "hiphop,rap,trap,reggaeton,urbano,intenso",
+            "pop01" to "pop,comercial,urbano,alegre",
+            "pop02" to "pop,comercial,urbano,alegre",
+            "pop03" to "pop,comercial,urbano,alegre",
+            "relax01" to "chill,balada,lofi,suave,romantico,lento,ambient",
+            "relax02" to "chill,balada,lofi,suave,romantico,lento,ambient",
+            "relax03" to "chill,balada,lofi,suave,romantico,lento,ambient",
+            "generic01" to "general,versatil,music",
+            "generic02" to "general,versatil,music"
         )
         for ((name, genres) in defaults) {
             runCatching {
@@ -842,6 +867,7 @@ class VoiceHistoryDb(context: Context) : SQLiteOpenHelper(context, "lilyxm7_voic
     // --- CRUD Reglas de Baile por Género (dance_rules) ---
 
     fun listDanceRules(): List<DanceRuleEntry> {
+        runCatching { seedDefaultDanceRules(writableDatabase) }
         val list = mutableListOf<DanceRuleEntry>()
         runCatching {
             readableDatabase.rawQuery(
@@ -873,10 +899,13 @@ class VoiceHistoryDb(context: Context) : SQLiteOpenHelper(context, "lilyxm7_voic
         if (rules.isEmpty()) return emptySet()
         val g = genre?.trim()?.lowercase(Locale.ROOT).orEmpty()
         if (g.isEmpty()) return rules.map { it.clipName }.toSet()
-        val tokens = g.split(Regex("[\\s/,&_-]+")).filter { it.length >= 2 }
+        val compact = g.replace(Regex("[\\s_-]+"), "")
+        val tokens = g.split(Regex("[\\s/,&_-]+")).filter { it.length >= 3 }.toMutableList()
+        if (compact.length >= 4) tokens.add(compact)
         val matched = rules.filter { r ->
             val rg = r.genres.lowercase(Locale.ROOT)
-            tokens.any { tk -> rg.contains(tk) } || rg.contains(g)
+            val cn = r.clipName.lowercase(Locale.ROOT)
+            tokens.any { tk -> rg.contains(tk) || cn.contains(tk) } || rg.contains(g)
         }.map { it.clipName }.toSet()
         return matched.ifEmpty { rules.map { it.clipName }.toSet() }
     }
@@ -1493,4 +1522,146 @@ class VoiceHistoryDb(context: Context) : SQLiteOpenHelper(context, "lilyxm7_voic
             writableDatabase.delete(safeTable, "rowid = ?", arrayOf(rowId)) > 0
         }.getOrDefault(false)
     }
+
+    // --- Registro SQLite de Consumo Real de Tokens Gemini (usageMetadata) ---
+
+    private fun ensureTokenUsageTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS gemini_token_usage (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts INTEGER NOT NULL,
+                model TEXT NOT NULL,
+                prompt_tokens INTEGER NOT NULL,
+                output_tokens INTEGER NOT NULL,
+                total_tokens INTEGER NOT NULL,
+                prompt_preview TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
+    fun logGeminiTokenUsage(
+        model: String,
+        promptTokens: Int,
+        outputTokens: Int,
+        totalTokens: Int,
+        promptPreview: String
+    ) {
+        val db = writableDatabase
+        ensureTokenUsageTable(db)
+        val cv = ContentValues().apply {
+            put("ts", System.currentTimeMillis())
+            put("model", model.trim())
+            put("prompt_tokens", promptTokens.coerceAtLeast(0))
+            put("output_tokens", outputTokens.coerceAtLeast(0))
+            put("total_tokens", totalTokens.coerceAtLeast(0))
+            put("prompt_preview", promptPreview.replace("\n", " ").trim().take(90))
+        }
+        db.insert("gemini_token_usage", null, cv)
+    }
+
+    data class GeminiUsageReport(
+        val callsAll: Int,
+        val inAll: Long,
+        val outAll: Long,
+        val totalAll: Long,
+        val costUsdAll: Double,
+        val costMxnAll: Double,
+        val callsToday: Int,
+        val totalToday: Long,
+        val costMxnToday: Double
+    )
+
+    private fun estimateModelUsd(model: String, promptTokens: Long, outputTokens: Long): Double {
+        val m = model.lowercase(Locale.ROOT)
+        val (inPer1M, outPer1M) = when {
+            m.contains("flash-lite") || m.contains("lite") -> 0.10 to 0.40
+            m.contains("pro") -> 1.25 to 10.00
+            m.contains("flash") -> 0.30 to 2.50
+            else -> 0.15 to 0.60
+        }
+        return (promptTokens / 1_000_000.0) * inPer1M + (outputTokens / 1_000_000.0) * outPer1M
+    }
+
+    fun getGeminiUsageReport(mxnPerUsd: Double = 20.0): GeminiUsageReport = runCatching {
+        val db = writableDatabase
+        ensureTokenUsageTable(db)
+        val cal = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 0)
+            set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val todayStart = cal.timeInMillis
+
+        var callsAll = 0
+        var inAll = 0L
+        var outAll = 0L
+        var totalAll = 0L
+        var usdAll = 0.0
+        db.rawQuery(
+            "SELECT model, COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(total_tokens),0) FROM gemini_token_usage GROUP BY model",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val model = c.getString(0).orEmpty()
+                val cnt = c.getInt(1)
+                val p = c.getLong(2)
+                val o = c.getLong(3)
+                val t = c.getLong(4)
+                callsAll += cnt
+                inAll += p
+                outAll += o
+                totalAll += t
+                usdAll += estimateModelUsd(model, p, o)
+            }
+        }
+
+        var callsToday = 0
+        var totalToday = 0L
+        var usdToday = 0.0
+        db.rawQuery(
+            "SELECT model, COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(total_tokens),0) FROM gemini_token_usage WHERE ts >= ? GROUP BY model",
+            arrayOf(todayStart.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                val model = c.getString(0).orEmpty()
+                val cnt = c.getInt(1)
+                val p = c.getLong(2)
+                val o = c.getLong(3)
+                val t = c.getLong(4)
+                callsToday += cnt
+                totalToday += t
+                usdToday += estimateModelUsd(model, p, o)
+            }
+        }
+
+        GeminiUsageReport(
+            callsAll = callsAll,
+            inAll = inAll,
+            outAll = outAll,
+            totalAll = totalAll,
+            costUsdAll = usdAll,
+            costMxnAll = usdAll * mxnPerUsd,
+            callsToday = callsToday,
+            totalToday = totalToday,
+            costMxnToday = usdToday * mxnPerUsd
+        )
+    }.getOrElse {
+        GeminiUsageReport(0, 0L, 0L, 0L, 0.0, 0.0, 0, 0L, 0.0)
+    }
+
+    fun getGeminiTokenSummary(): String = runCatching {
+        val db = writableDatabase
+        ensureTokenUsageTable(db)
+        db.rawQuery(
+            "SELECT COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(total_tokens),0) FROM gemini_token_usage",
+            null
+        ).use { c ->
+            if (c.moveToFirst()) {
+                "calls:${c.getInt(0)}, in:${c.getInt(1)}, out:${c.getInt(2)}, total:${c.getInt(3)}"
+            } else "calls:0, total:0"
+        }
+    }.getOrDefault("calls:0, total:0")
 }
