@@ -32,6 +32,7 @@ class AsciiRainBackdropView(context: Context) : View(context) {
 
     private val idleGlyphs = arrayOf("·", ".", ":", "◆", "+")
     private val musicGlyphs = arrayOf("♪", "♫", "◆", "0", "1", "*", "+", ":")
+    private val rainGlyphs = arrayOf("/", "|", "·", "⚡")
     private val asciiRamp = " .:-=+*#%@AY"
     private val noiseChars = " .:-=+*#%@01"
     private val drops = mutableListOf<Drop>()
@@ -39,6 +40,10 @@ class AsciiRainBackdropView(context: Context) : View(context) {
 
     private var isDark = false
     private var playing = false
+    private var isRainWeather = false
+    private var isNightWeather = false
+    private var lightningUntilMs = 0L
+    private var nextLightningMs = SystemClock.elapsedRealtime() + 12_000L
     private var tempoFactor = 1.0f
     private var lastFrameNs = 0L
 
@@ -96,6 +101,12 @@ class AsciiRainBackdropView(context: Context) : View(context) {
 
     fun setThemeDark(dark: Boolean) {
         isDark = dark
+        invalidate()
+    }
+
+    fun setWeatherMode(rain: Boolean, night: Boolean) {
+        isRainWeather = rain
+        isNightWeather = night
         invalidate()
     }
 
@@ -370,27 +381,44 @@ class AsciiRainBackdropView(context: Context) : View(context) {
             canvas.restore()
         }
 
-        // Partículas ASCII sutiles cayendo
+        // Partículas ASCII sutiles cayendo (o lluvia diagonal + relámpagos si hay clima lluvioso)
         if (drops.isNotEmpty()) {
-            val alpha = if (playing) (if (isDark) 58 else 38) else (if (isDark) 30 else 22)
-            val c1 = Color.parseColor(if (isDark) "#FF2A6D" else "#E01E63")
-            val c2 = Color.parseColor(if (isDark) "#2DE2E6" else "#0097A7")
+            if (isRainWeather && nowMs >= nextLightningMs) {
+                lightningUntilMs = nowMs + 140L
+                nextLightningMs = nowMs + rng.nextLong(9_000L, 20_000L)
+            }
+            val lightningActive = isRainWeather && nowMs < lightningUntilMs
+            val baseAlpha = if (playing) (if (isDark) 58 else 38) else (if (isDark) 34 else 24)
+            val alpha = if (lightningActive) 150 else if (isRainWeather) (baseAlpha + 26).coerceAtMost(120) else baseAlpha
+            val c1 = Color.parseColor(if (isRainWeather) "#2DE2E6" else if (isDark) "#FF2A6D" else "#E01E63")
+            val c2 = Color.parseColor(if (isNightWeather) "#8A2BE2" else if (isDark) "#2DE2E6" else "#0097A7")
             val c3 = Color.parseColor(if (isDark) "#FF69B4" else "#9C27B0")
-            val glyphs = if (playing) musicGlyphs else idleGlyphs
+            val glyphs = when {
+                isRainWeather -> rainGlyphs
+                playing -> musicGlyphs
+                else -> idleGlyphs
+            }
+            val speedMult = if (isRainWeather) 1.9f else tempoFactor
 
             for (d in drops) {
-                val baseColor = when (d.colorVariant) {
-                    0 -> c1
-                    1 -> c2
+                val baseColor = when {
+                    lightningActive -> Color.WHITE
+                    d.colorVariant == 0 -> c1
+                    d.colorVariant == 1 -> c2
                     else -> c3
                 }
                 paint.color = Color.argb(alpha, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
                 val ch = glyphs[d.glyphIdx % glyphs.size]
                 canvas.drawText(ch, d.x, d.y, paint)
 
-                d.y += d.speed * tempoFactor * dt
+                d.y += d.speed * speedMult * dt
+                if (isRainWeather) {
+                    d.x -= d.speed * 0.38f * dt
+                    if (d.x < -12f) d.x = w + 12f
+                }
                 if (d.y > h + 24f) {
                     d.y = -12f
+                    d.x = rng.nextFloat() * w
                     d.glyphIdx = rng.nextInt(glyphs.size)
                 }
             }

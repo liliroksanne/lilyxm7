@@ -11,8 +11,8 @@ android {
         applicationId = "com.lilyxm7.vitara"
         minSdk = 26
         targetSdk = 35
-        versionCode = 86
-        versionName = "2.59.2"
+        versionCode = 99
+        versionName = "2.72.0"
     }
 
     base {

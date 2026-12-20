@@ -25,6 +25,32 @@ class VitaraObdClient(
     private var running = false
     private var worker: Thread? = null
     private var usbSerial: FtdiUsbSerial? = null
+    private val pendingRawProbes = java.util.concurrent.ConcurrentLinkedQueue<Pair<String, (String) -> Unit>>()
+
+    fun sendRawObdCommand(cmd: String, onResult: (String) -> Unit) {
+        val clean = cmd.trim().uppercase()
+        if (clean.isEmpty()) {
+            onResult("COMANDO VACIO")
+            return
+        }
+        if (!running) {
+            onResult("SIN CONEXION OBD")
+            return
+        }
+        pendingRawProbes.add(clean to onResult)
+    }
+
+    private fun simProbeReply(cmd: String): String = when (cmd) {
+        "010F" -> "41 0F 28" // Aire admisión ~0°C..40°C
+        "0111" -> "41 11 26" // Posición mariposa TPS ~15%
+        "0142" -> "41 42 36 B0" // Voltaje módulo control 14.0V
+        "ATRV" -> "14.1V"
+        "010B" -> "41 0B 24" // MAP 36 kPa
+        "010E" -> "41 0E 90" // Avance encendido
+        "0100" -> "41 00 BE 3E B8 13" // PIDs soportados 01-20
+        "0120" -> "41 20 80 01 A0 01" // PIDs soportados 21-40
+        else -> "NO DATA"
+    }
 
     fun startUsb(usbManager: UsbManager, device: UsbDevice) {
         stop()
@@ -161,6 +187,13 @@ class VitaraObdClient(
                         )
                     }
 
+                    while (true) {
+                        val probe = pendingRawProbes.poll() ?: break
+                        val reply = runCatching { opened.askElm(probe.first, 1100).trim() }.getOrElse { "ERROR: ${it.message}" }
+                        onLog("OBD PROBE [${probe.first}] -> $reply")
+                        probe.second(reply.ifEmpty { "NO DATA" })
+                    }
+
                     cycle++
                     Thread.sleep(250)
                 }
@@ -199,6 +232,12 @@ class VitaraObdClient(
                         batteryV = 14.1
                     )
                 )
+                while (true) {
+                    val probe = pendingRawProbes.poll() ?: break
+                    val reply = simProbeReply(probe.first)
+                    onLog("OBD SIM PROBE [${probe.first}] -> $reply")
+                    probe.second(reply)
+                }
                 Thread.sleep(500)
             }
         }

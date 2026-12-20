@@ -56,11 +56,69 @@ data class AppSuggestionEntry(
     val status: String
 )
 
+data class AnimCatalogEntry(
+    val clipName: String,
+    val animType: String,     // "dance", "idle", "talk"
+    val emotionTags: String,  // csv tags
+    val situationHint: String,
+    val enabled: Boolean
+)
+
+data class AnimSituationEntry(
+    val id: Long,
+    val situationKey: String, // e.g. "song:Bohemian Rhapsody" or "sit:enojada"
+    val animType: String,
+    val clipNamesCsv: String,
+    val zoomMode: String,
+    val source: String
+)
+
+data class TripLogEntry(
+    val id: Long,
+    val startTs: Long,
+    val endTs: Long,
+    val maxSpeed: Int,
+    val maxCoolant: Int,
+    val maxRpm: Int,
+    val zonesCsv: String,
+    val tracksCsv: String,
+    val summary: String
+)
+
+data class GeoMemoryEntry(
+    val id: Long,
+    val lat: Double,
+    val lon: Double,
+    val radiusM: Int,
+    val placeLabel: String,
+    val memoryText: String,
+    val songTitle: String,
+    val lastTriggeredMs: Long
+)
+
+data class AsciiShapeEntry(
+    val shapeKey: String,
+    val title: String,
+    val gridText: String,
+    val createdAtMs: Long
+)
+
+data class ObdProbeEntry(
+    val id: Long,
+    val pidCmd: String,
+    val description: String,
+    val lastRawReply: String,
+    val worked: Boolean,
+    val updatedAtMs: Long
+)
+
 /**
  * Base de datos SQLite local para registrar historial de voz, reglas aprendidas,
- * frases de radio, datos de canciones, reglas de baile, sugerencias de mejora, caché FFT y respaldo completo.
+ * frases de radio, datos de canciones, reglas de baile, catálogo/situaciones de animaciones,
+ * sugerencias de mejora, caché FFT, formas/fractales ASCII, sondas OBD2 y respaldo completo.
  */
-class VoiceHistoryDb(context: Context) : SQLiteOpenHelper(context, "lilyxm7_voice.db", null, 7) {
+class VoiceHistoryDb(context: Context) : SQLiteOpenHelper(context, "lilyxm7_voice.db", null, 10) {
+    private val appContext = context.applicationContext
 
     override fun onCreate(db: SQLiteDatabase) {
         createTables(db)
@@ -264,6 +322,54 @@ class VoiceHistoryDb(context: Context) : SQLiteOpenHelper(context, "lilyxm7_voic
             if (c.moveToFirst()) c.getInt(0) else 0
         }
     }.getOrDefault(0)
+
+    fun getRecentTurnsSummary(limit: Int = 5): String = runCatching {
+        val rows = recent(limit).reversed()
+        if (rows.isEmpty()) return@runCatching "ninguno"
+        val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+        rows.joinToString(" | ") { r ->
+            "[${fmt.format(Date(r.timestampMs))}] Lily:\"${r.userText.take(36)}\"->Alice:\"${r.botReply.take(45)}\""
+        }
+    }.getOrDefault("ninguno")
+
+    fun queryConversationMemory(keyword: String?, daysAgo: Int? = null, limit: Int = 18): String = runCatching {
+        val cal = java.util.Calendar.getInstance()
+        val args = mutableListOf<String>()
+        val where = mutableListOf<String>()
+        if (daysAgo != null && daysAgo >= 0) {
+            cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
+            cal.set(java.util.Calendar.MINUTE, 0)
+            cal.set(java.util.Calendar.SECOND, 0)
+            cal.set(java.util.Calendar.MILLISECOND, 0)
+            cal.add(java.util.Calendar.DAY_OF_YEAR, -daysAgo)
+            val startMs = cal.timeInMillis
+            val endMs = startMs + 24L * 60L * 60L * 1000L
+            where.add("ts >= ? AND ts < ?")
+            args.add(startMs.toString())
+            args.add(endMs.toString())
+        }
+        val kw = keyword?.trim().orEmpty()
+        if (kw.isNotEmpty()) {
+            where.add("(LOWER(user_text) LIKE ? OR LOWER(bot_reply) LIKE ?)")
+            args.add("%${kw.lowercase(Locale.ROOT)}%")
+            args.add("%${kw.lowercase(Locale.ROOT)}%")
+        }
+        val whereSql = if (where.isEmpty()) "" else "WHERE " + where.joinToString(" AND ")
+        val out = mutableListOf<String>()
+        val fmt = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
+        readableDatabase.rawQuery(
+            "SELECT ts, user_text, bot_reply FROM voice_logs $whereSql ORDER BY id DESC LIMIT ?",
+            (args + limit.toString()).toTypedArray()
+        ).use { c ->
+            while (c.moveToNext()) {
+                val ts = c.getLong(0)
+                val u = c.getString(1).take(60)
+                val b = c.getString(2).take(85)
+                out.add("[${fmt.format(Date(ts))}] Lily: \"$u\" -> Alice: \"$b\"")
+            }
+        }
+        if (out.isEmpty()) "Sin registros para esa búsqueda." else out.reversed().joinToString("\n")
+    }.getOrDefault("Error consultando historial.")
 
     fun unresolvedPhrases(limit: Int = 5): List<String> {
         val out = mutableListOf<String>()
@@ -755,6 +861,293 @@ class VoiceHistoryDb(context: Context) : SQLiteOpenHelper(context, "lilyxm7_voic
         runCatching { writableDatabase.delete("app_suggestions", "id=?", arrayOf(id.toString())) }
     }
 
+    // --- Catálogo de animaciones (tags/emociones) y aprendizaje por situación/rola ---
+
+    fun ensureAnimationTables() {
+        runCatching {
+            writableDatabase.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS animation_catalog (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    clip_name TEXT UNIQUE NOT NULL,
+                    anim_type TEXT NOT NULL,
+                    emotion_tags TEXT NOT NULL,
+                    situation_hint TEXT NOT NULL DEFAULT '',
+                    enabled INTEGER NOT NULL DEFAULT 1
+                )
+                """.trimIndent()
+            )
+            writableDatabase.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS animation_situations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    situation_key TEXT UNIQUE NOT NULL,
+                    anim_type TEXT NOT NULL,
+                    clip_names_csv TEXT NOT NULL,
+                    zoom_mode TEXT NOT NULL DEFAULT 'AUTO',
+                    source TEXT NOT NULL DEFAULT 'GEMINI',
+                    updated_ts INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+            seedAnimationCatalogIfNeeded()
+        }
+    }
+
+    private fun defaultTagsForClip(name: String, cat: String): Pair<String, String> {
+        val n = name.lowercase(Locale.ROOT)
+        return when {
+            cat == "talk" && n.contains("happy") -> "feliz,alegre,emocionada,chiste,burla" to "plática divertida o buena noticia"
+            cat == "talk" -> "tranquila,explicando,dato,consejo,clima" to "explicando datos, clima o plática normal"
+            cat == "idle" && n.contains("angry") -> "enojada,molesta,celosa,reclamo,calor" to "cuando se desespera, hace calor o reclama"
+            cat == "idle" && n.contains("boring") -> "aburrida,esperando,trafico,lento,sueno" to "tráfico lento, semáforo o espera larga"
+            cat == "idle" && n.contains("thinking") -> "pensando,curiosa,analizando,pregunta" to "procesando consulta o duda"
+            cat == "idle" -> "normal,neutral,tranquila,cabina" to "espera normal en cabina"
+            n.startsWith("cumbia") -> "cumbia,latino,salsa,baile,fiesta,alegre" to "música latina, cumbia, salsa o fiesta"
+            n.startsWith("rock") -> "rock,metal,punk,energia,rebelde" to "rock, metal o guitarras fuertes"
+            n.startsWith("highenergy") -> "edm,electronica,fiesta,rapido,euforico" to "electrónica, dance, BPM rápido"
+            n.startsWith("intense") -> "intenso,fuerte,hiphop,rap,dramatico" to "hip-hop, trap o ritmo intenso"
+            n.startsWith("pop") -> "pop,coqueta,alegre,urbano" to "pop, reggaetón suave o comercial"
+            n.startsWith("relax") -> "chill,balada,suave,romantico,lento" to "balada, chill, lofi o canción lenta"
+            n.startsWith("synthdark") -> "synth,oscuro,cyberpunk,nocturno,electronica" to "synthwave, darkwave o noche"
+            else -> "general,versatil,ritmo" to "cualquier género musical"
+        }
+    }
+
+    private fun seedAnimationCatalogIfNeeded() {
+        AvatarGifData.init(appContext)
+        val db = writableDatabase
+        for (clip in AvatarGifData.clips) {
+            val (tags, hint) = defaultTagsForClip(clip.name, clip.category)
+            val cv = ContentValues().apply {
+                put("clip_name", clip.name)
+                put("anim_type", clip.category)
+                put("emotion_tags", tags)
+                put("situation_hint", hint)
+                put("enabled", 1)
+            }
+            db.insertWithOnConflict("animation_catalog", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+        }
+    }
+
+    fun listAnimationCatalog(typeFilter: String? = null): List<AnimCatalogEntry> {
+        ensureAnimationTables()
+        val out = mutableListOf<AnimCatalogEntry>()
+        runCatching {
+            val sql = if (typeFilter.isNullOrBlank()) {
+                "SELECT clip_name, anim_type, emotion_tags, situation_hint, enabled FROM animation_catalog ORDER BY anim_type ASC, clip_name ASC"
+            } else {
+                "SELECT clip_name, anim_type, emotion_tags, situation_hint, enabled FROM animation_catalog WHERE anim_type=? ORDER BY clip_name ASC"
+            }
+            val args = if (typeFilter.isNullOrBlank()) null else arrayOf(typeFilter)
+            readableDatabase.rawQuery(sql, args).use { c ->
+                while (c.moveToNext()) {
+                    out.add(AnimCatalogEntry(c.getString(0), c.getString(1), c.getString(2), c.getString(3), c.getInt(4) != 0))
+                }
+            }
+        }
+        return out
+    }
+
+    fun updateAnimationCatalog(clipName: String, emotionTags: String, situationHint: String, enabled: Boolean) {
+        ensureAnimationTables()
+        runCatching {
+            val cv = ContentValues().apply {
+                put("emotion_tags", emotionTags.trim())
+                put("situation_hint", situationHint.trim())
+                put("enabled", if (enabled) 1 else 0)
+            }
+            writableDatabase.update("animation_catalog", cv, "clip_name=?", arrayOf(clipName))
+        }
+    }
+
+    fun saveAnimationSituation(
+        situationKey: String,
+        animType: String,
+        clipNamesCsv: String,
+        zoomMode: String = "AUTO",
+        source: String = "GEMINI"
+    ) {
+        val cleanKey = situationKey.trim()
+        val cleanClips = clipNamesCsv.split(",").map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }.joinToString(",")
+        if (cleanKey.isEmpty() || cleanClips.isEmpty()) return
+        ensureAnimationTables()
+        runCatching {
+            val cv = ContentValues().apply {
+                put("situation_key", cleanKey)
+                put("anim_type", animType.trim().lowercase(Locale.ROOT))
+                put("clip_names_csv", cleanClips)
+                put("zoom_mode", zoomMode.trim().uppercase(Locale.ROOT).ifEmpty { "AUTO" })
+                put("source", source)
+                put("updated_ts", System.currentTimeMillis())
+            }
+            writableDatabase.insertWithOnConflict("animation_situations", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+    }
+
+    fun getAnimationSituation(situationKey: String): AnimSituationEntry? {
+        ensureAnimationTables()
+        return runCatching {
+            readableDatabase.rawQuery(
+                "SELECT id, situation_key, anim_type, clip_names_csv, zoom_mode, source FROM animation_situations WHERE LOWER(situation_key)=LOWER(?) LIMIT 1",
+                arrayOf(situationKey.trim())
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    AnimSituationEntry(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getString(4), c.getString(5))
+                } else null
+            }
+        }.getOrNull()
+    }
+
+    fun listAnimationSituations(limit: Int = 80): List<AnimSituationEntry> {
+        ensureAnimationTables()
+        val out = mutableListOf<AnimSituationEntry>()
+        runCatching {
+            readableDatabase.rawQuery(
+                "SELECT id, situation_key, anim_type, clip_names_csv, zoom_mode, source FROM animation_situations ORDER BY updated_ts DESC LIMIT ?",
+                arrayOf(limit.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(AnimSituationEntry(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getString(4), c.getString(5)))
+                }
+            }
+        }
+        return out
+    }
+
+    // --- Caja Negra / Diario de Viajes (trip_logs) y Recuerdos GPS (geo_memories) ---
+
+    fun ensureTripAndGeoTables() {
+        runCatching {
+            writableDatabase.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS trip_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    start_ts INTEGER NOT NULL,
+                    end_ts INTEGER NOT NULL,
+                    max_speed INTEGER NOT NULL,
+                    max_coolant INTEGER NOT NULL,
+                    max_rpm INTEGER NOT NULL,
+                    zones_csv TEXT NOT NULL,
+                    tracks_csv TEXT NOT NULL,
+                    summary TEXT NOT NULL DEFAULT ''
+                )
+                """.trimIndent()
+            )
+            writableDatabase.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS geo_memories (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    lat REAL NOT NULL,
+                    lon REAL NOT NULL,
+                    radius_m INTEGER NOT NULL DEFAULT 180,
+                    place_label TEXT NOT NULL,
+                    memory_text TEXT NOT NULL,
+                    song_title TEXT NOT NULL DEFAULT '',
+                    last_triggered_ms INTEGER NOT NULL DEFAULT 0
+                )
+                """.trimIndent()
+            )
+        }
+    }
+
+    fun saveTripLog(
+        startTs: Long,
+        endTs: Long,
+        maxSpeed: Int,
+        maxCoolant: Int,
+        maxRpm: Int,
+        zonesCsv: String,
+        tracksCsv: String,
+        summary: String = ""
+    ) {
+        ensureTripAndGeoTables()
+        runCatching {
+            val cv = ContentValues().apply {
+                put("start_ts", startTs)
+                put("end_ts", endTs)
+                put("max_speed", maxSpeed)
+                put("max_coolant", maxCoolant)
+                put("max_rpm", maxRpm)
+                put("zones_csv", zonesCsv)
+                put("tracks_csv", tracksCsv)
+                put("summary", summary)
+            }
+            writableDatabase.insert("trip_logs", null, cv)
+        }
+    }
+
+    fun listTripLogs(limit: Int = 15): List<TripLogEntry> {
+        ensureTripAndGeoTables()
+        val out = mutableListOf<TripLogEntry>()
+        runCatching {
+            readableDatabase.rawQuery(
+                "SELECT id, start_ts, end_ts, max_speed, max_coolant, max_rpm, zones_csv, tracks_csv, summary FROM trip_logs ORDER BY id DESC LIMIT ?",
+                arrayOf(limit.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(TripLogEntry(c.getLong(0), c.getLong(1), c.getLong(2), c.getInt(3), c.getInt(4), c.getInt(5), c.getString(6), c.getString(7), c.getString(8)))
+                }
+            }
+        }
+        return out
+    }
+
+    fun saveGeoMemory(lat: Double, lon: Double, placeLabel: String, memoryText: String, songTitle: String = "", radiusM: Int = 180) {
+        if (memoryText.isBlank()) return
+        ensureTripAndGeoTables()
+        runCatching {
+            val cv = ContentValues().apply {
+                put("lat", lat)
+                put("lon", lon)
+                put("radius_m", radiusM.coerceIn(60, 1000))
+                put("place_label", placeLabel.trim().ifEmpty { "Punto guardado" })
+                put("memory_text", memoryText.trim())
+                put("song_title", songTitle.trim())
+                put("last_triggered_ms", 0L)
+            }
+            writableDatabase.insert("geo_memories", null, cv)
+        }
+    }
+
+    fun listGeoMemories(): List<GeoMemoryEntry> {
+        ensureTripAndGeoTables()
+        val out = mutableListOf<GeoMemoryEntry>()
+        runCatching {
+            readableDatabase.rawQuery(
+                "SELECT id, lat, lon, radius_m, place_label, memory_text, song_title, last_triggered_ms FROM geo_memories ORDER BY id DESC",
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(GeoMemoryEntry(c.getLong(0), c.getDouble(1), c.getDouble(2), c.getInt(3), c.getString(4), c.getString(5), c.getString(6), c.getLong(7)))
+                }
+            }
+        }
+        return out
+    }
+
+    fun deleteGeoMemory(id: Long) {
+        ensureTripAndGeoTables()
+        runCatching { writableDatabase.delete("geo_memories", "id=?", arrayOf(id.toString())) }
+    }
+
+    fun findTriggeredGeoMemory(lat: Double, lon: Double, cooldownMs: Long = 45 * 60_000L): GeoMemoryEntry? {
+        val now = System.currentTimeMillis()
+        for (g in listGeoMemories()) {
+            if (now - g.lastTriggeredMs < cooldownMs) continue
+            val results = FloatArray(1)
+            android.location.Location.distanceBetween(lat, lon, g.lat, g.lon, results)
+            if (results[0] <= g.radiusM) {
+                runCatching {
+                    val cv = ContentValues().apply { put("last_triggered_ms", now) }
+                    writableDatabase.update("geo_memories", cv, "id=?", arrayOf(g.id.toString()))
+                }
+                return g
+            }
+        }
+        return null
+    }
+
     fun deleteVoiceLog(id: Long) {
         runCatching { writableDatabase.delete("voice_logs", "id=?", arrayOf(id.toString())) }
     }
@@ -798,5 +1191,126 @@ class VoiceHistoryDb(context: Context) : SQLiteOpenHelper(context, "lilyxm7_voic
         val fallback = File(context.getExternalFilesDir(null) ?: context.filesDir, name)
         dbFile.copyTo(fallback, overwrite = true)
         return fallback
+    }
+
+    // --- Caché SQLite de Formas / Fractales ASCII ---
+
+    private fun ensureAsciiShapesTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS ascii_shapes (
+                shape_key TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                grid_text TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
+    fun getAsciiShape(key: String): AsciiShapeEntry? {
+        val db = writableDatabase
+        ensureAsciiShapesTable(db)
+        return db.rawQuery(
+            "SELECT shape_key, title, grid_text, created_at FROM ascii_shapes WHERE shape_key = ?",
+            arrayOf(key)
+        ).use { c ->
+            if (c.moveToFirst()) {
+                AsciiShapeEntry(
+                    shapeKey = c.getString(0),
+                    title = c.getString(1),
+                    gridText = c.getString(2),
+                    createdAtMs = c.getLong(3)
+                )
+            } else null
+        }
+    }
+
+    fun saveAsciiShape(key: String, title: String, gridText: String) {
+        val db = writableDatabase
+        ensureAsciiShapesTable(db)
+        val cv = ContentValues().apply {
+            put("shape_key", key)
+            put("title", title)
+            put("grid_text", gridText)
+            put("created_at", System.currentTimeMillis())
+        }
+        db.insertWithOnConflict("ascii_shapes", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun listAsciiShapes(): List<AsciiShapeEntry> {
+        val db = writableDatabase
+        ensureAsciiShapesTable(db)
+        val out = mutableListOf<AsciiShapeEntry>()
+        db.rawQuery("SELECT shape_key, title, grid_text, created_at FROM ascii_shapes ORDER BY created_at DESC", null).use { c ->
+            while (c.moveToNext()) {
+                out.add(AsciiShapeEntry(c.getString(0), c.getString(1), c.getString(2), c.getLong(3)))
+            }
+        }
+        return out
+    }
+
+    // --- Registro SQLite de Sondas OBD2 en Tiempo Real (Bridge Gemini) ---
+
+    private fun ensureObdProbesTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS obd_probes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                pid_cmd TEXT NOT NULL UNIQUE,
+                description TEXT NOT NULL,
+                last_raw_reply TEXT NOT NULL,
+                worked INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
+    fun saveObdProbe(pidCmd: String, description: String, rawReply: String, worked: Boolean) {
+        val cleanCmd = pidCmd.trim().uppercase(Locale.ROOT)
+        if (cleanCmd.isEmpty()) return
+        val db = writableDatabase
+        ensureObdProbesTable(db)
+        val cv = ContentValues().apply {
+            put("pid_cmd", cleanCmd)
+            put("description", description.trim().ifEmpty { cleanCmd })
+            put("last_raw_reply", rawReply.trim().take(240))
+            put("worked", if (worked) 1 else 0)
+            put("updated_at", System.currentTimeMillis())
+        }
+        db.insertWithOnConflict("obd_probes", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun listObdProbes(onlyWorked: Boolean = false): List<ObdProbeEntry> {
+        val db = writableDatabase
+        ensureObdProbesTable(db)
+        val sql = if (onlyWorked) {
+            "SELECT id, pid_cmd, description, last_raw_reply, worked, updated_at FROM obd_probes WHERE worked = 1 ORDER BY updated_at DESC"
+        } else {
+            "SELECT id, pid_cmd, description, last_raw_reply, worked, updated_at FROM obd_probes ORDER BY worked DESC, updated_at DESC"
+        }
+        val out = mutableListOf<ObdProbeEntry>()
+        db.rawQuery(sql, null).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    ObdProbeEntry(
+                        id = c.getLong(0),
+                        pidCmd = c.getString(1),
+                        description = c.getString(2),
+                        lastRawReply = c.getString(3),
+                        worked = c.getInt(4) == 1,
+                        updatedAtMs = c.getLong(5)
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun deleteObdProbe(id: Long) {
+        val db = writableDatabase
+        ensureObdProbesTable(db)
+        db.delete("obd_probes", "id = ?", arrayOf(id.toString()))
     }
 }

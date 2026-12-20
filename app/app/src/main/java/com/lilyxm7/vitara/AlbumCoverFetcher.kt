@@ -164,30 +164,41 @@ object AlbumCoverFetcher {
      * Convierte una carátula en una imagen estilo arte ASCII magenta/cyan sobre fondo oscuro
      * para mostrarla en la notificación MediaStyle.
      */
-    fun toAsciiNotificationBitmap(raw: Bitmap, size: Int = 192): Bitmap {
-        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    fun toAsciiNotificationBitmap(raw: Bitmap, widthPx: Int = 384, heightPx: Int = 240): Bitmap {
+        val out = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         canvas.drawColor(Color.parseColor("#0D0A1A"))
 
-        val cols = 28
+        val cols = 44
         val rows = 24
         val small = Bitmap.createScaledBitmap(raw, cols, rows, true)
         val ramp = " .:-=+*#%@"
-        val cellW = size / cols.toFloat()
-        val cellH = size / rows.toFloat()
+        val cellW = widthPx / cols.toFloat()
+        val cellH = heightPx / rows.toFloat()
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = android.graphics.Typeface.MONOSPACE
-            textSize = (cellH * 0.95f)
+            textSize = (cellH * 0.96f)
         }
-        val buf = CharArray(cols)
+        val chArr = CharArray(1)
         for (y in 0 until rows) {
+            val baseY = y * cellH + cellH * 0.85f
             for (x in 0 until cols) {
                 val px = small.getPixel(x, y)
-                val gray = (((px shr 16) and 0xFF) * 77 + ((px shr 8) and 0xFF) * 150 + (px and 0xFF) * 29) shr 8
-                buf[x] = ramp[(gray * (ramp.length - 1)) / 255]
+                val r = (px shr 16) and 0xFF
+                val g = (px shr 8) and 0xFF
+                val b = px and 0xFF
+                val gray = (r * 77 + g * 150 + b * 29) shr 8
+                val ch = ramp[(gray * (ramp.length - 1)) / 255]
+                if (ch != ' ') {
+                    chArr[0] = ch
+                    // Boost saturation/brightness slightly so ASCII art pops on dark notification card
+                    val br = (r + 35).coerceAtMost(255)
+                    val bg = (g + 25).coerceAtMost(255)
+                    val bb = (b + 45).coerceAtMost(255)
+                    p.color = Color.rgb(br, bg, bb)
+                    canvas.drawText(chArr, 0, 1, 2f + x * cellW, baseY, p)
+                }
             }
-            p.color = if (y % 4 == 0) Color.parseColor("#2DE2E6") else Color.parseColor("#FF2A6D")
-            canvas.drawText(buf, 0, cols, 2f, y * cellH + cellH * 0.85f, p)
         }
         if (small !== raw && !small.isRecycled) small.recycle()
         return out

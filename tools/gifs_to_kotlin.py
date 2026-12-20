@@ -10,7 +10,10 @@ Requiere:
   pip install pillow
 """
 
+import gzip
 import io
+import json
+import sys
 import zipfile
 from pathlib import Path
 from PIL import Image, ImageSequence
@@ -94,14 +97,29 @@ def escape_kt(s: str) -> str:
     )
 
 
-def convert_all():
+def convert_all(scanner_only: bool = False):
     GIFS_DIR.mkdir(parents=True, exist_ok=True)
-    gifs = sorted(GIFS_DIR.glob("*.gif"))
-    zips = sorted(GIFS_DIR.glob("*.zip"))
+    gifs = sorted(GIFS_DIR.rglob("*.gif"))
+    zips = sorted(GIFS_DIR.rglob("*.zip"))
 
-    clips_kt = []
+    clip_records = []
+
+    def add_clip(name: str, category: str, delay: int, ascii_frames: list[str]):
+        clip_records.append({
+            "n": name,
+            "c": category,
+            "w": MAX_COLS,
+            "h": MAX_ROWS,
+            "d": delay,
+            "f": ascii_frames,
+        })
+
     for gif_path in gifs:
         name = gif_path.stem.lower()
+        rel_parent = gif_path.parent.name.lower() if gif_path.parent != GIFS_DIR else ""
+        category = rel_parent if rel_parent in ("dance", "idle", "talk") else (
+            "talk" if "talk" in name or "tlak" in name else ("idle" if "idle" in name else "dance")
+        )
         with Image.open(gif_path) as im:
             durations = []
             ascii_frames = []
@@ -116,22 +134,12 @@ def convert_all():
             if not ascii_frames:
                 continue
             avg_delay = max(40, min(250, sum(durations) // len(durations)))
-            frames_literal = ",\n                ".join(f'"{escape_kt(f)}"' for f in ascii_frames)
-            clips_kt.append(
-                f'''        AsciiGifClip(
-            name = "{escape_kt(name)}",
-            cols = {MAX_COLS},
-            rows = {MAX_ROWS},
-            frameDelayMs = {avg_delay}L,
-            frames = arrayOf(
-                {frames_literal}
-            )
-        )'''
-            )
-            print(f"[OK] {gif_path.name}: {len(ascii_frames)} cuadros @ {avg_delay}ms")
+            add_clip(name, category, avg_delay, ascii_frames)
+            print(f"[OK] {category}/{gif_path.name}: {len(ascii_frames)} cuadros @ {avg_delay}ms")
 
     for zip_path in zips:
         name = zip_path.stem.lower()
+        category = "dance"
         ascii_frames = []
         bg_mode = None
         with zipfile.ZipFile(zip_path, "r") as zf:
@@ -148,45 +156,75 @@ def convert_all():
         if not ascii_frames:
             continue
         avg_delay = 140
-        frames_literal = ",\n                ".join(f'"{escape_kt(f)}"' for f in ascii_frames)
-        clips_kt.append(
-            f'''        AsciiGifClip(
-            name = "{escape_kt(name)}",
-            cols = {MAX_COLS},
-            rows = {MAX_ROWS},
-            frameDelayMs = {avg_delay}L,
-            frames = arrayOf(
-                {frames_literal}
-            )
-        )'''
-        )
+        add_clip(name, category, avg_delay, ascii_frames)
         print(f"[OK] {zip_path.name}: {len(ascii_frames)} cuadros @ {avg_delay}ms")
 
-    clips_block = ",\n".join(clips_kt)
-    body = f'''/**
- * Archivo autogenerado por tools/gifs_to_kotlin.py
- * a partir de los .gif y .zip en C:\\Git\\lilyxm7\\app\\gifs\\
- * NO editar a mano; volver a correr el script tras agregar o cambiar GIFs/ZIPs.
+    assets_out = OUT_KT.parents[4] / "assets" / "avatar_clips.dat"
+    assets_out.parent.mkdir(parents=True, exist_ok=True)
+    raw_json = json.dumps(clip_records, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    assets_out.write_bytes(gzip.compress(raw_json, compresslevel=9))
+    print(f"Generado asset comprimido: {assets_out} ({len(clip_records)} clips, {assets_out.stat().st_size // 1024} KB)")
+
+    body = '''import android.content.Context
+import org.json.JSONArray
+import java.util.zip.GZIPInputStream
+
+/**
+ * Cargador compacto de animaciones ASCII desde assets/avatar_clips.dat (autogenerado por tools/gifs_to_kotlin.py).
  */
 data class AsciiGifClip(
     val name: String,
+    val category: String,
     val cols: Int,
     val rows: Int,
     val frameDelayMs: Long,
     val frames: Array<String>
 )
 
-object AvatarGifData {{
-    val clips: List<AsciiGifClip> = listOf(
-{clips_block}
-    )
-}}
+object AvatarGifData {
+    @Volatile
+    var clips: List<AsciiGifClip> = emptyList()
+        private set
+
+    fun init(context: Context) {
+        if (clips.isNotEmpty()) return
+        synchronized(this) {
+            if (clips.isNotEmpty()) return
+            runCatching {
+                val jsonStr = context.assets.open("avatar_clips.dat").use { ins ->
+                    GZIPInputStream(ins).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                }
+                val arr = JSONArray(jsonStr)
+                val out = ArrayList<AsciiGifClip>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val fArr = o.getJSONArray("f")
+                    val frames = Array(fArr.length()) { idx -> fArr.getString(idx) }
+                    out.add(
+                        AsciiGifClip(
+                            name = o.getString("n"),
+                            category = o.optString("c", "dance"),
+                            cols = o.optInt("w", 72),
+                            rows = o.optInt("h", 52),
+                            frameDelayMs = o.optLong("d", 100L),
+                            frames = frames
+                        )
+                    )
+                }
+                clips = out
+            }
+        }
+    }
+}
 '''
-    for pkg, out_file in [("com.lilyxm7.vitara", OUT_KT), ("com.lilyroksanne.mon", OUT_MON_KT)]:
+    targets = [("com.lilyxm7.vitara", OUT_KT)]
+    if not scanner_only:
+        targets.append(("com.lilyroksanne.mon", OUT_MON_KT))
+    for pkg, out_file in targets:
         out_file.parent.mkdir(parents=True, exist_ok=True)
         out_file.write_text(f"package {pkg}\n\n{body}", encoding="utf-8")
-        print(f"Generado: {out_file} ({len(clips_kt)} clips)")
+        print(f"Generado: {out_file} ({len(clip_records)} clips)")
 
 
 if __name__ == "__main__":
-    convert_all()
+    convert_all(scanner_only="--scanner-only" in sys.argv)

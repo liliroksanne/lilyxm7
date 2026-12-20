@@ -165,6 +165,122 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
     private lateinit var volumeLabel: TextView
     private lateinit var volumeSeek: SeekBar
     private var suppressVolumeSeek = false
+    private var isDraggingVolume = false
+    private var lastVolSendMs = 0L
+    private var lastGForceMs = 0L
+    private val sentShapesToCarplay = HashSet<String>()
+    private var uiColorShiftRestoreRunnable: Runnable? = null
+    private var lastFreqUiColorMs = 0L
+
+    private fun applyTemporaryUiColorShift(hex: String, durationMs: Long = 5_000L, syncCarplay: Boolean = true) {
+        val accent = runCatching {
+            Color.parseColor(if (hex.startsWith("#")) hex else "#$hex")
+        }.getOrNull() ?: return
+        val cardFill = Color.argb(95, Color.red(accent), Color.green(accent), Color.blue(accent))
+        val strokePx = dp(3)
+        listOfNotNull(
+            if (::tempCard.isInitialized) tempCard else null,
+            if (::statsCard.isInitialized) statsCard else null,
+            if (::carplayCard.isInitialized) carplayCard else null,
+            if (::sliderCard.isInitialized) sliderCard else null
+        ).forEach { card ->
+            card.background = GradientDrawable().apply {
+                setColor(cardFill)
+                setStroke(strokePx, accent)
+                cornerRadius = 0f
+            }
+        }
+        if (::btnMic.isInitialized) {
+            btnMic.setTextColor(accent)
+            btnMic.background = GradientDrawable().apply {
+                setColor(cardFill)
+                setStroke(strokePx, accent)
+                cornerRadius = 0f
+            }
+        }
+        if (syncCarplay) {
+            svc()?.carplayServer?.sendCommand("UI_COLOR|$hex|${durationMs.coerceIn(1000L, 120_000L)}")
+        }
+        uiColorShiftRestoreRunnable?.let { mainHandler.removeCallbacks(it) }
+        val restore = Runnable {
+            applyTheme()
+        }
+        uiColorShiftRestoreRunnable = restore
+        mainHandler.postDelayed(restore, durationMs.coerceIn(1000L, 120_000L))
+    }
+
+    private fun triggerAsciiShape(shapeKey: String, throwOut: Boolean, playMidi: Boolean = true) {
+        val db = svc()?.voiceDb ?: VoiceHistoryDb(this)
+        val cached = db.getAsciiShape(shapeKey)
+        val grid = if (cached != null) {
+            cached.gridText
+        } else {
+            val generated = AsciiShapeGenerator.generate(shapeKey)
+            db.saveAsciiShape(shapeKey, AsciiShapeGenerator.titleFor(shapeKey), generated)
+            generated
+        }
+        if (::invaderSkullView.isInitialized && svc()?.isAvatarOnScanner != false) {
+            invaderOverlay.visibility = View.VISIBLE
+            invaderSkullView.visibility = View.VISIBLE
+            invaderSkullView.launchAsciiShape(grid, throwOut)
+        }
+        if (playMidi) {
+            if (throwOut) MidiFeedback.playPingPongLaunch() else MidiFeedback.playVortexSpin()
+        }
+        val server = svc()?.carplayServer
+        if (server?.isConnected == true) {
+            val b64 = if (sentShapesToCarplay.add(shapeKey)) {
+                android.util.Base64.encodeToString(grid.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+            } else ""
+            server.sendCommand("SHAPE|$shapeKey|${if (throwOut) 1 else 0}|$b64")
+        }
+    }
+    private val gForceListener = object : android.hardware.SensorEventListener {
+        override fun onSensorChanged(event: android.hardware.SensorEvent) {
+            if (!getSharedPreferences("lilyxm7", Context.MODE_PRIVATE).getBoolean("gforce_live_enabled", true)) return
+            val ax = event.values.getOrNull(0) ?: 0f
+            val ay = event.values.getOrNull(1) ?: 0f
+            val az = event.values.getOrNull(2) ?: 0f
+            val mag = kotlin.math.sqrt(ax * ax + ay * ay + az * az)
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (mag >= 6.8f && now - lastGForceMs >= 2_400L) {
+                lastGForceMs = now
+                val label = when {
+                    kotlin.math.abs(az) > kotlin.math.abs(ax) && kotlin.math.abs(az) > 6.5f -> "¡Bache detectado!"
+                    kotlin.math.abs(ax) > kotlin.math.abs(ay) -> if (ax > 0f) "¡Curva a la izquierda!" else "¡Curva a la derecha!"
+                    else -> "¡Frenón / Acelerón!"
+                }
+                triggerGForceReaction(ax / 9.8f, ay / 9.8f, az / 9.8f, label)
+            }
+        }
+        override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) {}
+    }
+
+    private fun triggerGForceReaction(latG: Float, lonG: Float, bumpG: Float, label: String) {
+        val dx = dp((latG.coerceIn(-1.6f, 1.6f) * 34f).toInt()).toFloat()
+        val dy = dp(((lonG + bumpG * 0.6f).coerceIn(-1.6f, 1.6f) * 28f).toInt()).toFloat()
+        val rot = (latG.coerceIn(-1.5f, 1.5f) * 14f)
+        val over = android.view.animation.OvershootInterpolator(2.0f)
+        val targets = listOfNotNull(
+            if (::invaderSkullView.isInitialized) invaderSkullView else null,
+            if (::musicVisualizer.isInitialized) musicVisualizer else null,
+            if (::carplayCard.isInitialized) carplayCard else null
+        )
+        targets.forEach { v ->
+            v.animate().translationX(dx).translationY(dy).rotation(rot).setInterpolator(over).setDuration(220L).withEndAction {
+                v.animate().translationX(0f).translationY(0f).rotation(0f).setInterpolator(over).setDuration(420L).start()
+            }.start()
+        }
+        if (kotlin.math.abs(bumpG) > 0.7f) {
+            MidiFeedback.playExplosion(0.45f)
+            triggerPhoneVibratePattern(longArrayOf(0L, 120L, 40L, 180L))
+        } else {
+            MidiFeedback.playBounceBoing()
+            triggerPhoneVibratePattern(longArrayOf(0L, 95L))
+        }
+        if (::invaderSpeechText.isInitialized) invaderSpeechText.text = "> 🏎 $label"
+        svc()?.carplayServer?.sendCommand("MISCHIEF|CARPLAY_TILT|$label")
+    }
 
     private val requestMicPerm = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -176,6 +292,14 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
     private val requestNotifPerm = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ -> }
+
+    private val requestLocPerm = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { res ->
+        if (res.values.any { it }) {
+            LocationContextHelper.refreshAsync(this, force = true)
+        }
+    }
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -218,6 +342,11 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         ) {
             requestNotifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+        if (!LocationContextHelper.hasPermission(this)) {
+            requestLocPerm.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+        } else {
+            LocationContextHelper.refreshAsync(this, force = true)
+        }
 
         val svcIntent = Intent(this, LilyScannerService::class.java)
         ContextCompat.startForegroundService(this, svcIntent)
@@ -236,9 +365,15 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
 
     override fun onResume() {
         super.onResume()
+        LocationContextHelper.refreshAsync(this)
         syncOptionsFromPrefs()
         restoreUiControls()
         LilyScannerService.instance?.attachListener(this)
+        runCatching {
+            val sm = getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager
+            val sensor = sm.getDefaultSensor(android.hardware.Sensor.TYPE_LINEAR_ACCELERATION)
+            if (sensor != null) sm.registerListener(gForceListener, sensor, android.hardware.SensorManager.SENSOR_DELAY_UI)
+        }
         mainHandler.postDelayed({
             svc()?.let { runBackgroundLearningIfNeeded(it) }
         }, 6500L)
@@ -325,6 +460,10 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
 
     override fun onPause() {
         super.onPause()
+        runCatching {
+            val sm = getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager
+            sm.unregisterListener(gForceListener)
+        }
         LilyScannerService.instance?.attachListener(null)
     }
 
@@ -371,13 +510,16 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
             R.drawable.lily_idle_5
         )
         val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
-        asciiDensity = prefs.getInt("ascii_density", 2).coerceIn(1, 5)
+        asciiDensity = prefs.getInt("ascii_density", 2).coerceIn(1, 10)
         asciiColorIdx = prefs.getInt("ascii_color_idx", 0).coerceIn(0, 4)
         asciiZoomIdx = prefs.getInt("ascii_zoom_idx", 0).coerceIn(0, 4)
         val zoomVals = floatArrayOf(0f, 1.0f, 1.45f, 1.85f, 2.25f)
         val zoomNames = arrayOf("AUTO", "1.0x", "1.4x", "1.8x", "2.2x")
 
+        val existingSvc = LilyScannerService.instance
+        val startHiddenForCarplay = existingSvc == null || !existingSvc.isAvatarOnScanner || existingSvc.carplayServer.isConnected
         invaderSkullView = MatrixSkullView(this).apply {
+            visibility = if (startHiddenForCarplay) View.GONE else View.VISIBLE
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -389,11 +531,24 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
             setAnimationRunning(true)
         }
         cyberHudView = CyberTelemetryHudView(this).apply {
-            visibility = View.GONE
+            visibility = if (existingSvc != null && !existingSvc.isAvatarOnScanner) View.VISIBLE else View.GONE
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
+        }
+        if (existingSvc == null) {
+            // Esperar breve handshake de interconexión antes de materializar avatar en el cel
+            mainHandler.postDelayed({
+                val s = svc()
+                if (s != null && s.isAvatarOnScanner && !s.carplayServer.isConnected && ::invaderSkullView.isInitialized) {
+                    invaderSkullView.visibility = View.VISIBLE
+                    if (::invaderSpeechText.isInitialized) invaderSpeechText.visibility = View.VISIBLE
+                    if (::telemetryRow.isInitialized) telemetryRow.visibility = View.VISIBLE
+                    if (::cyberHudView.isInitialized) cyberHudView.visibility = View.GONE
+                    invaderSkullView.replayMaterialize()
+                }
+            }, 1_800L)
         }
         musicVisualizer = MusicVisualizerView(this).apply {
             visibility = View.GONE
@@ -433,10 +588,10 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
             asciiDensity = (asciiDensity - 1).coerceAtLeast(1)
             savePref { putInt("ascii_density", asciiDensity) }
             invaderSkullView.setAsciiDensity(asciiDensity)
-            asciiDensityLabel.text = "DENS:$asciiDensity/5"
+            asciiDensityLabel.text = "DENS:$asciiDensity/10"
         }
         asciiDensityLabel = TextView(this).apply {
-            text = "DENS:$asciiDensity/5"
+            text = "DENS:$asciiDensity/10"
             textSize = 11f
             typeface = Typeface.MONOSPACE
             gravity = Gravity.CENTER
@@ -444,10 +599,10 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         }
         btnAsciiDensityUp = makePillButton("[+]") {
             animateTap(it)
-            asciiDensity = (asciiDensity + 1).coerceAtMost(5)
+            asciiDensity = (asciiDensity + 1).coerceAtMost(10)
             savePref { putInt("ascii_density", asciiDensity) }
             invaderSkullView.setAsciiDensity(asciiDensity)
-            asciiDensityLabel.text = "DENS:$asciiDensity/5"
+            asciiDensityLabel.text = "DENS:$asciiDensity/10"
         }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8) }
         val colorNames = arrayOf("AUTO", "MATRIX", "MAGENTA", "CYAN", "ÁMBAR")
         btnAsciiColor = makePillButton("CLR:${colorNames[asciiColorIdx]}") {
@@ -793,10 +948,20 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    if (fromUser) volumeLabel.text = "VOL $p%"
+                    if (fromUser) {
+                        volumeLabel.text = "VOL $p%"
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (!suppressVolumeSeek && now - lastVolSendMs >= 120L) {
+                            lastVolSendMs = now
+                            svc()?.carplayServer?.sendCommand("VOL:$p")
+                        }
+                    }
                 }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStartTrackingTouch(sb: SeekBar?) {
+                    isDraggingVolume = true
+                }
                 override fun onStopTrackingTouch(sb: SeekBar?) {
+                    isDraggingVolume = false
                     val v = sb?.progress ?: return
                     if (!suppressVolumeSeek) {
                         svc()?.carplayServer?.sendCommand("VOL:$v")
@@ -1148,7 +1313,7 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         }
         carplayPlaying = playing
         syncVisualizerState()
-        if (::volumeSeek.isInitialized) {
+        if (::volumeSeek.isInitialized && !isDraggingVolume) {
             suppressVolumeSeek = true
             volumeSeek.progress = vol.coerceIn(0, 100)
             volumeLabel.text = "VOL $vol%"
@@ -1177,6 +1342,52 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
     override fun onCarplayCoverGallery(bitmaps: List<Bitmap>) {
         if (::asciiBackdrop.isInitialized) {
             asciiBackdrop.setAlbumGallery(bitmaps)
+        }
+    }
+
+    override fun onSongAnimationClips(clipNames: List<String>?, zoomMode: String?) {
+        if (!::invaderSkullView.isInitialized) return
+        if (clipNames.isNullOrEmpty()) {
+            invaderSkullView.clearClipOverride("dance")
+        } else {
+            invaderSkullView.setClipOverride("dance", clipNames, zoomMode ?: "AUTO")
+        }
+    }
+
+    override fun onWeatherModeChanged(isRain: Boolean, isNight: Boolean) {
+        if (::asciiBackdrop.isInitialized) {
+            asciiBackdrop.setWeatherMode(isRain, isNight)
+        }
+    }
+
+    override fun onObdAuraChanged(rpm: Int?, speedKmh: Int?, coolantC: Int?) {
+        if (!::invaderSkullView.isInitialized) return
+        invaderSkullView.setObdAura(rpm, speedKmh, coolantC)
+        if ((coolantC ?: 0) >= 87) {
+            invaderSkullView.setClipOverride("idle", listOf("idle_angry01"), "AUTO")
+        } else if ((coolantC ?: 0) in 1..81) {
+            invaderSkullView.clearClipOverride("idle")
+        }
+    }
+
+    override fun onMusicVisualFx(fxType: String, param: String, argInt: Int) {
+        if (!::invaderSkullView.isInitialized) return
+        if (svc()?.isAvatarOnScanner == false) return
+        when (fxType) {
+            "CLONE" -> invaderSkullView.spawnClones(argInt)
+            "SHAPE" -> triggerAsciiShape(param, throwOut = (argInt != 0), playMidi = false)
+            "DBZ_AURA" -> invaderSkullView.setDragonBallAura(param == "1", argInt)
+            "CLEAR" -> {
+                invaderSkullView.setDragonBallAura(false)
+                invaderSkullView.spawnClones(0)
+            }
+        }
+    }
+
+    override fun onOpenMicRequested() {
+        if (isFinishing || isDestroyed || isListening) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            startVoiceRecognition()
         }
     }
 
@@ -1248,6 +1459,22 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         if (::invaderSkullView.isInitialized && carplayLinked && carplayPlaying && bands.isNotEmpty()) {
             val avgEnergy = (bands.average().toFloat() / 99f).coerceIn(0f, 1f)
             invaderSkullView.updateAudioEnergy(avgEnergy)
+            val freqUiOn = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE).getBoolean("freq_ui_colors_enabled", true)
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            val bass = bands.take(4).average()
+            if (freqUiOn && (avgEnergy >= 0.36f || bass >= 45.0) && nowMs >= lastFreqUiColorMs) {
+                val dur = kotlin.random.Random.nextLong(30_000L, 65_000L)
+                lastFreqUiColorMs = nowMs + dur + 4_000L
+                val mid = bands.drop(4).take(6).average()
+                val treble = bands.drop(10).average()
+                val hex = when {
+                    bass >= mid && bass >= treble -> "#FF2A6D"
+                    treble >= mid && treble >= bass -> "#2DE2E6"
+                    avgEnergy >= 0.58f -> "#C77DFF"
+                    else -> "#FFD166"
+                }
+                applyTemporaryUiColorShift(hex, dur, syncCarplay = true)
+            }
         }
     }
 
@@ -1274,37 +1501,53 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                 invaderSkullView.setMusicDance(service?.isSongPlaying == true || true, genre)
             }
             MischiefEffect.GRAVITY_DROP -> {
+                MidiFeedback.playBounceBoing()
+                triggerPhoneVibratePattern(longArrayOf(0L, 90L, 40L, 140L))
                 val cards = listOf(tempCard, statsCard, carplayCard, sliderCard)
+                val bounce = android.view.animation.BounceInterpolator()
                 cards.forEachIndexed { idx, v ->
-                    val dropY = dp(120 + idx * 35).toFloat()
-                    val rot = if (idx % 2 == 0) 6f else -6f
-                    v.animate().translationY(dropY).rotation(rot).setDuration(600L).start()
+                    val dropY = dp(210 + idx * 55).toFloat()
+                    val rot = if (idx % 2 == 0) 18f else -18f
+                    v.animate().translationY(dropY).rotation(rot).setInterpolator(bounce).setDuration(720L).start()
                 }
                 mainHandler.postDelayed({
                     cards.forEach { v ->
-                        v.animate().translationY(0f).rotation(0f).setDuration(700L).start()
+                        v.animate().translationY(0f).rotation(0f).setInterpolator(android.view.animation.OvershootInterpolator(1.6f)).setDuration(680L).start()
                     }
                 }, 4_500L)
             }
             MischiefEffect.VANISH_WIDGET -> {
+                MidiFeedback.playGlitchZap()
                 val target = if (statsCard.alpha > 0.5f) statsCard else carplayCard
-                target.animate().alpha(0f).setDuration(400L).start()
+                target.animate().alpha(0f).scaleX(0.8f).scaleY(0.8f).setDuration(320L).start()
                 mainHandler.postDelayed({
-                    target.animate().alpha(1f).setDuration(500L).start()
+                    target.animate().alpha(1f).scaleX(1f).scaleY(1f).setInterpolator(android.view.animation.OvershootInterpolator(1.8f)).setDuration(480L).start()
                 }, 5_200L)
             }
             MischiefEffect.GLITCH_SHAKE -> {
-                val offsets = floatArrayOf(-28f, 26f, -20f, 18f, -12f, 8f, 0f)
+                MidiFeedback.playGlitchZap()
+                triggerPhoneVibratePattern(longArrayOf(0L, 70L, 35L, 90L, 35L, 120L))
+                val offsets = floatArrayOf(-52f, 48f, -38f, 34f, -24f, 18f, -10f, 0f)
                 offsets.forEachIndexed { idx, x ->
                     mainHandler.postDelayed({
-                        rootLayout.animate().translationX(x).setDuration(85L).start()
-                    }, idx * 90L)
+                        rootLayout.animate()
+                            .translationX(x)
+                            .translationY(if (idx % 2 == 0) -14f else 14f)
+                            .rotation(if (x == 0f) 0f else (x / 12f))
+                            .setDuration(70L).start()
+                    }, idx * 75L)
                 }
+                mainHandler.postDelayed({ rootLayout.translationY = 0f; rootLayout.rotation = 0f }, 680L)
             }
             MischiefEffect.BARREL_ROLL -> {
-                carplayCard.animate().rotation(360f).setDuration(900L).withEndAction {
-                    carplayCard.rotation = 0f
-                }.start()
+                MidiFeedback.playVortexSpin()
+                triggerPhoneVibratePattern(longArrayOf(0L, 160L))
+                carplayCard.animate().rotation(720f).scaleX(1.12f).scaleY(1.12f)
+                    .setInterpolator(android.view.animation.OvershootInterpolator(1.4f))
+                    .setDuration(920L).withEndAction {
+                        carplayCard.rotation = 0f
+                        carplayCard.animate().scaleX(1f).scaleY(1f).setDuration(220L).start()
+                    }.start()
             }
             MischiefEffect.THEME_FLASH -> {
                 val orig = isDark
@@ -1326,7 +1569,9 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
             MischiefEffect.CARPLAY_GLITCH, MischiefEffect.CARPLAY_PULSE, MischiefEffect.CARPLAY_COLOR_FLASH,
             MischiefEffect.CARPLAY_ROLL, MischiefEffect.CARPLAY_GRAVITY, MischiefEffect.CARPLAY_TINY,
             MischiefEffect.CARPLAY_UPSIDE_DOWN, MischiefEffect.CARPLAY_MIRROR, MischiefEffect.CARPLAY_BOUNCE,
-            MischiefEffect.CARPLAY_GHOST, MischiefEffect.CARPLAY_TILT, MischiefEffect.CARPLAY_SPIN_AVATAR -> {
+            MischiefEffect.CARPLAY_GHOST, MischiefEffect.CARPLAY_TILT, MischiefEffect.CARPLAY_SPIN_AVATAR,
+            MischiefEffect.CARPLAY_UI_EXPLODE, MischiefEffect.CARPLAY_BUTTONS_DROP,
+            MischiefEffect.CARPLAY_SWAP_PANELS, MischiefEffect.CARPLAY_VORTEX -> {
                 val linked = svc()?.carplayServer?.isConnected == true
                 val msg = if (linked) "🎛 CarPlay: ${action.title}" else "⚠️ CarPlay no está enlazado (${action.title})"
                 Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
@@ -1532,24 +1777,119 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                     carplayCard.animate().alpha(1f).setDuration(420L).start()
                 }, 3_800L)
             }
+            MischiefEffect.UI_EXPLODE -> {
+                MidiFeedback.playExplosion(0.75f)
+                val targets = listOf(tempCard, statsCard, carplayCard, sliderCard, btnMic, btnPromptMode, btnAvatarCtrl, btnConfig, btnGeminiKey, btnDb, btnLab, btnTheme, btnMute)
+                val rng = kotlin.random.Random
+                val over = android.view.animation.OvershootInterpolator(2.0f)
+                targets.forEach { v ->
+                    val dx = dp(rng.nextInt(-210, 211)).toFloat()
+                    val dy = dp(rng.nextInt(-260, 261)).toFloat()
+                    val rot = rng.nextInt(-320, 321).toFloat()
+                    v.animate().translationX(dx).translationY(dy).rotation(rot).scaleX(0.62f).scaleY(0.62f)
+                        .setInterpolator(over).setDuration(460L).start()
+                }
+                triggerPhoneVibratePattern(longArrayOf(0L, 180L, 50L, 280L, 40L, 140L))
+                mainHandler.postDelayed({
+                    targets.forEach { v ->
+                        v.animate().translationX(0f).translationY(0f).rotation(0f).scaleX(1f).scaleY(1f)
+                            .setInterpolator(android.view.animation.OvershootInterpolator(1.4f)).setDuration(600L).start()
+                    }
+                }, 3_800L)
+            }
+            MischiefEffect.BUTTONS_FALL_OUT -> {
+                MidiFeedback.playUiChaos()
+                triggerPhoneVibratePattern(longArrayOf(0L, 80L, 45L, 120L, 45L, 160L))
+                val btns = listOf(btnAvatarCtrl, btnConfig, btnGeminiKey, btnDb, btnLab, btnTheme, btnMute, btnPrev, btnTogglePlay, btnNext, btnTracks, btnFact, btnPromptMode, btnMic)
+                val rng = kotlin.random.Random
+                val bounce = android.view.animation.BounceInterpolator()
+                btns.forEachIndexed { i, b ->
+                    val dy = dp(rng.nextInt(220, 420)).toFloat()
+                    val rot = rng.nextInt(-75, 76).toFloat()
+                    b.animate().translationY(dy).rotation(rot).setInterpolator(bounce)
+                        .setStartDelay(i * 22L).setDuration(580L).start()
+                }
+                mainHandler.postDelayed({
+                    btns.forEach { b ->
+                        b.animate().translationY(0f).rotation(0f).setInterpolator(android.view.animation.OvershootInterpolator(1.5f))
+                            .setStartDelay(0L).setDuration(540L).start()
+                    }
+                }, 4_200L)
+            }
+            MischiefEffect.SCRAMBLE_LAYOUT -> {
+                MidiFeedback.playUiChaos()
+                triggerPhoneVibratePattern(longArrayOf(0L, 110L, 60L, 140L))
+                val over = android.view.animation.OvershootInterpolator(1.7f)
+                tempCard.animate().translationX(dp(140).toFloat()).translationY(dp(210).toFloat()).rotation(12f).setInterpolator(over).setDuration(460L).start()
+                statsCard.animate().translationX(-dp(140).toFloat()).translationY(dp(190).toFloat()).rotation(-12f).setInterpolator(over).setDuration(460L).start()
+                carplayCard.animate().translationY(-dp(200).toFloat()).rotation(8f).setInterpolator(over).setDuration(460L).start()
+                btnMic.animate().translationY(-dp(230).toFloat()).scaleX(1.18f).scaleY(1.18f).setInterpolator(over).setDuration(460L).start()
+                mainHandler.postDelayed({ restoreUiControls() }, 4_500L)
+            }
+            MischiefEffect.EARTHQUAKE_CHAOS -> {
+                MidiFeedback.playExplosion(0.65f)
+                triggerPhoneVibratePattern(longArrayOf(0L, 180L, 40L, 220L, 40L, 180L, 40L, 280L))
+                val targets = listOf(tempCard, statsCard, carplayCard, btnMic, rootLayout)
+                val rng = kotlin.random.Random
+                for (step in 0..9) {
+                    mainHandler.postDelayed({
+                        targets.forEach { v ->
+                            v.animate()
+                                .translationX(dp(rng.nextInt(-38, 39)).toFloat())
+                                .translationY(dp(rng.nextInt(-28, 29)).toFloat())
+                                .rotation(rng.nextInt(-14, 15).toFloat())
+                                .setDuration(75L).start()
+                        }
+                    }, step * 85L)
+                }
+                mainHandler.postDelayed({ restoreUiControls() }, 1_050L)
+            }
+            MischiefEffect.SPIRAL_VORTEX -> {
+                MidiFeedback.playVortexSpin()
+                triggerPhoneVibratePattern(longArrayOf(0L, 240L, 70L, 180L))
+                val cards = listOf(tempCard, statsCard, carplayCard, btnMic)
+                cards.forEach { v ->
+                    v.animate().rotation(1080f).scaleX(0.12f).scaleY(0.12f).alpha(0.22f).setDuration(820L).start()
+                }
+                mainHandler.postDelayed({
+                    cards.forEach { v ->
+                        v.animate().rotation(0f).scaleX(1f).scaleY(1f).alpha(1f)
+                            .setInterpolator(android.view.animation.OvershootInterpolator(1.6f)).setDuration(620L).start()
+                    }
+                }, 2_200L)
+            }
         }
     }
 
+    private fun currentVibIntensity(): Int =
+        getSharedPreferences("lilyxm7", Context.MODE_PRIVATE).getInt("vib_intensity", 85).coerceIn(10, 100)
+
+    private fun currentVibDurationScale(): Int =
+        getSharedPreferences("lilyxm7", Context.MODE_PRIVATE).getInt("vib_duration_scale", 120).coerceIn(50, 250)
+
     private fun triggerPhoneVibratePattern(
-        pattern: LongArray = longArrayOf(0L, 180L, 80L, 260L, 80L, 180L, 110L, 340L)
+        pattern: LongArray = longArrayOf(0L, 180L, 80L, 260L, 80L, 180L, 110L, 340L),
+        intensityPct: Int = currentVibIntensity(),
+        durationScalePct: Int = currentVibDurationScale()
     ) {
+        val scale = durationScalePct.coerceIn(50, 250) / 100f
+        val scaled = LongArray(pattern.size) { idx ->
+            if (idx == 0 && pattern[0] == 0L) 0L else (pattern[idx] * scale).toLong().coerceAtLeast(15L)
+        }
+        val amp = ((intensityPct.coerceIn(10, 100) / 100f) * 255f).toInt().coerceIn(1, 255)
+        val amplitudes = IntArray(scaled.size) { idx -> if (idx % 2 == 0) 0 else amp }
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as android.os.VibratorManager
-                vm.defaultVibrator.vibrate(android.os.VibrationEffect.createWaveform(pattern, -1))
+                vm.defaultVibrator.vibrate(android.os.VibrationEffect.createWaveform(scaled, amplitudes, -1))
             } else {
                 @Suppress("DEPRECATION")
                 val v = getSystemService(Context.VIBRATOR_SERVICE) as android.os.Vibrator
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    v.vibrate(android.os.VibrationEffect.createWaveform(pattern, -1))
+                    v.vibrate(android.os.VibrationEffect.createWaveform(scaled, amplitudes, -1))
                 } else {
                     @Suppress("DEPRECATION")
-                    v.vibrate(pattern, -1)
+                    v.vibrate(scaled, -1)
                 }
             }
         }
@@ -1746,6 +2086,12 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                 }
             }
             pendingTrackConfirm = null
+        }
+
+        // Resumen de viaje / Caja negra por voz
+        if (cmd.contains("resumen del viaje") || cmd.contains("caja negra") || cmd.contains("como maneje")) {
+            service.speakTripSummaryWithGemini()
+            return
         }
 
         // Si el usuario activó el toggle MODO PROMPT, consulta directo a Gemini
@@ -1949,11 +2295,15 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                 "Hablas como mexicana de compas: eres pícara, sarcástica, medio grosera de cariño con Lily, pero súper leal y útil. " +
                 "TIENES CONTROL REAL Y TOTAL DE LA APP, SUS VARIABLES, EL CARPLAY Y LA BASE SQLITE. Si Lily te pide 'hackea la app', 'haz una travesura', 'cambia una variable', 'agrega/edita/borra un registro', 'mueve el carplay', 'cambia el color', 'cambia la rola', 'invade mi celular', 'baila', etc., SÍ PUEDES hacerlo y DEBES incluir las etiquetas exactas al final de tu respuesta:\n" +
                 "- Música CarPlay: [CMD:PLAY], [CMD:PAUSE], [CMD:TOGGLE], [CMD:NEXT], [CMD:PREV], [CMD:VOL:0..100], [CMD:PLAY_SONG:nombre], [CMD:TRACK_FACT], [CMD:DJ_DROP]\n" +
-                "- UI y Avatar: [CMD:THEME:DARK], [CMD:THEME:LIGHT], [CMD:RESTORE_UI], [CMD:AVATAR_TO_SCANNER], [CMD:AVATAR_TO_CARPLAY], [CMD:AVATAR_COLOR:0..4], [CMD:AVATAR_ZOOM:0..4]\n" +
+                "- UI y Avatar: [CMD:THEME:DARK], [CMD:THEME:LIGHT], [CMD:RESTORE_UI], [CMD:AVATAR_TO_SCANNER], [CMD:AVATAR_TO_CARPLAY], [CMD:AVATAR_COLOR:0..4_o_#RRGGBB] (puedes elegir CUALQUIER color hex #RRGGBB!), [CMD:AVATAR_ZOOM:0..4], [CMD:UI_COLOR:#RRGGBB|duracionMs] (cambia temporalmente colores de ambas UIs y regresa al tema original)\n" +
+                "- Poderes Anime & Fractales: [CMD:DBZ_AURA:0..3] (0=off, 1=SSJ Dorado, 2=SSJ Blue, 3=Ultra Instinto), [CMD:ASCII_SHAPE:clave|1_o_0] (claves: sierpinski, mandelbrot, koch_star, spiral_galaxy, cube_3d, torus, diamond, sacred_hex; 1=aventar), [CMD:CLONE_GUESS:2..8] (clona en cel y CarPlay para adivinar quién es la real)\n" +
+                "- Animaciones (todas cuerpo completo, elige según emoción/plática/música): [CMD:ANIM_TALK:clip_id|AUTO_o_FULL_o_MEDIUM_o_FACE], [CMD:ANIM_IDLE:clip_id|ZOOM], [CMD:ANIM_DANCE:clip1,clip2|ZOOM], [CMD:ANIM_LEARN_SONG:clip1,clip2]\n" +
                 "- Variables y Bridge: [CMD:SET_VAR:clave=valor] (claves: dark_mode, prompt_mode_enabled, muted, logs_enabled, fan_alert_threshold, ascii_color_idx, ascii_zoom_idx), [CMD:INSPECT_STATE]\n" +
                 "- SQLite CRUD: [CMD:DB_ADD_RULE:frase => respuesta], [CMD:DB_EDIT_RULE:id|respuesta], [CMD:DB_DEL_RULE:id], [CMD:DB_ADD_RADIO:INTRO_o_DROP|frase], [CMD:DB_DEL_RADIO:id], [CMD:DB_SET_FACT:rola|dato], [CMD:DB_DEL_FACT:id], [CMD:DB_SET_DANCE:clip|generos|1_o_0], [CMD:DB_DEL_LOG:id], [CMD:DB_ADD_SUGGESTION:area|sugerencia]\n" +
-                "- Travesuras Celular: [CMD:MISCHIEF:RANDOM], [CMD:MISCHIEF:INVADE], [CMD:MISCHIEF:GRAVITY], [CMD:MISCHIEF:VANISH], [CMD:MISCHIEF:PAUSE_PRANK], [CMD:MISCHIEF:DUCK_PRANK], [CMD:MISCHIEF:SHAKE], [CMD:MISCHIEF:ROLL], [CMD:MISCHIEF:THEME_FLASH], [CMD:MISCHIEF:MATRIX_SURGE], [CMD:MISCHIEF:VIBRATE], [CMD:MISCHIEF:TINY_ICONS], [CMD:MISCHIEF:TINY_TEXT], [CMD:MISCHIEF:GIANT_TEXT], [CMD:MISCHIEF:UPSIDE_DOWN_UI], [CMD:MISCHIEF:TILT_DRUNK], [CMD:MISCHIEF:RGB_STROBE], [CMD:MISCHIEF:HEARTBEAT_UI], [CMD:MISCHIEF:BUTTON_WAVE], [CMD:MISCHIEF:SWAP_CARDS], [CMD:MISCHIEF:SLIDE_LEFT_PEEK], [CMD:MISCHIEF:SLIDE_RIGHT_PEEK], [CMD:MISCHIEF:GHOST_BLINK], [CMD:MISCHIEF:FAKE_OVERHEAT], [CMD:MISCHIEF:FAKE_WARP_SPEED], [CMD:MISCHIEF:FAKE_BATTERY_LOW], [CMD:MISCHIEF:FAKE_HACK_STATUS], [CMD:MISCHIEF:TERMINAL_FLOOD], [CMD:MISCHIEF:MORSE_VIBRATE], [CMD:MISCHIEF:TRIPLE_BUZZ], [CMD:MISCHIEF:AVATAR_SPIN], [CMD:MISCHIEF:AVATAR_TINY], [CMD:MISCHIEF:AVATAR_GIANT], [CMD:MISCHIEF:AVATAR_MIRROR], [CMD:MISCHIEF:AVATAR_BOUNCE], [CMD:MISCHIEF:MIC_RUNAWAY], [CMD:MISCHIEF:PIXEL_SQUASH], [CMD:MISCHIEF:CARPLAY_CARD_HIDE]\n" +
-                "- Travesuras CarPlay: [CMD:MISCHIEF:CARPLAY_GLITCH], [CMD:MISCHIEF:CARPLAY_PULSE], [CMD:MISCHIEF:CARPLAY_COLOR], [CMD:MISCHIEF:CARPLAY_ROLL], [CMD:MISCHIEF:CARPLAY_GRAVITY], [CMD:MISCHIEF:CARPLAY_TINY], [CMD:MISCHIEF:CARPLAY_UPSIDE_DOWN], [CMD:MISCHIEF:CARPLAY_MIRROR], [CMD:MISCHIEF:CARPLAY_BOUNCE], [CMD:MISCHIEF:CARPLAY_GHOST], [CMD:MISCHIEF:CARPLAY_TILT], [CMD:MISCHIEF:CARPLAY_SPIN_AVATAR]\n" +
+                "- Memoria y Ubicación: [CMD:QUERY_MEMORY:diasAtras_o_all|palabra_clave] (usa esto cuando Lily pregunte qué hicieron ayer, antier o de qué hablaron antes para consultar SQLite voice_logs!). Ya tienes tu ubicación actual en el SNAPSHOT para comentarios no intrusivos.\n" +
+                "- Extras Vitara: [CMD:TRIP_SUMMARY] (resumen caja negra del viaje), [CMD:GEO_SAVE:lugar|recuerdo] (guarda recuerdo GPS en este punto), [CMD:PING_PONG:texto] (lanza diálogo volando del cel al CarPlay), [CMD:VIBRATE:intensidad_10_100|duracionMs] (vibra con fuerza y duración exacta), [CMD:CLONE_AVATAR:2..10] (clona el avatar en pantalla con bailes/tamaños random), [CMD:OBD_PROBE:pid_o_AT|descripcion] (consulta en tiempo real un PID/comando OBD2 extra de la Vitara, muestra popup temporal y guarda en BD si jaló; ej: 010F, 0111, 0142, 0100, ATRV)\n" +
+                "- Travesuras Celular: [CMD:MISCHIEF:RANDOM], [CMD:MISCHIEF:INVADE], [CMD:MISCHIEF:GRAVITY], [CMD:MISCHIEF:VANISH], [CMD:MISCHIEF:PAUSE_PRANK], [CMD:MISCHIEF:DUCK_PRANK], [CMD:MISCHIEF:SHAKE], [CMD:MISCHIEF:ROLL], [CMD:MISCHIEF:THEME_FLASH], [CMD:MISCHIEF:MATRIX_SURGE], [CMD:MISCHIEF:VIBRATE], [CMD:MISCHIEF:TINY_ICONS], [CMD:MISCHIEF:TINY_TEXT], [CMD:MISCHIEF:GIANT_TEXT], [CMD:MISCHIEF:UPSIDE_DOWN_UI], [CMD:MISCHIEF:TILT_DRUNK], [CMD:MISCHIEF:RGB_STROBE], [CMD:MISCHIEF:HEARTBEAT_UI], [CMD:MISCHIEF:BUTTON_WAVE], [CMD:MISCHIEF:SWAP_CARDS], [CMD:MISCHIEF:SLIDE_LEFT_PEEK], [CMD:MISCHIEF:SLIDE_RIGHT_PEEK], [CMD:MISCHIEF:GHOST_BLINK], [CMD:MISCHIEF:FAKE_OVERHEAT], [CMD:MISCHIEF:FAKE_WARP_SPEED], [CMD:MISCHIEF:FAKE_BATTERY_LOW], [CMD:MISCHIEF:FAKE_HACK_STATUS], [CMD:MISCHIEF:TERMINAL_FLOOD], [CMD:MISCHIEF:MORSE_VIBRATE], [CMD:MISCHIEF:TRIPLE_BUZZ], [CMD:MISCHIEF:AVATAR_SPIN], [CMD:MISCHIEF:AVATAR_TINY], [CMD:MISCHIEF:AVATAR_GIANT], [CMD:MISCHIEF:AVATAR_MIRROR], [CMD:MISCHIEF:AVATAR_BOUNCE], [CMD:MISCHIEF:MIC_RUNAWAY], [CMD:MISCHIEF:PIXEL_SQUASH], [CMD:MISCHIEF:CARPLAY_CARD_HIDE], [CMD:MISCHIEF:UI_EXPLODE], [CMD:MISCHIEF:BUTTONS_FALL_OUT], [CMD:MISCHIEF:SCRAMBLE_LAYOUT], [CMD:MISCHIEF:EARTHQUAKE_CHAOS], [CMD:MISCHIEF:SPIRAL_VORTEX]\n" +
+                "- Travesuras CarPlay: [CMD:MISCHIEF:CARPLAY_GLITCH], [CMD:MISCHIEF:CARPLAY_PULSE], [CMD:MISCHIEF:CARPLAY_COLOR], [CMD:MISCHIEF:CARPLAY_ROLL], [CMD:MISCHIEF:CARPLAY_GRAVITY], [CMD:MISCHIEF:CARPLAY_TINY], [CMD:MISCHIEF:CARPLAY_UPSIDE_DOWN], [CMD:MISCHIEF:CARPLAY_MIRROR], [CMD:MISCHIEF:CARPLAY_BOUNCE], [CMD:MISCHIEF:CARPLAY_GHOST], [CMD:MISCHIEF:CARPLAY_TILT], [CMD:MISCHIEF:CARPLAY_SPIN_AVATAR], [CMD:MISCHIEF:CARPLAY_UI_EXPLODE], [CMD:MISCHIEF:CARPLAY_BUTTONS_DROP], [CMD:MISCHIEF:CARPLAY_SWAP_PANELS], [CMD:MISCHIEF:CARPLAY_VORTEX]\n" +
                 "- Utilidades: [CMD:MAPS:destino], [CMD:NEWS:zona], [CMD:FAN_THRESHOLD:78..100]\n" +
                 "REGLA DE TRAVESURAS: cualquier hackeo o travesura de UI es temporal y siempre regresan los controles; si Lily pide arreglar o regresar los controles usa [CMD:RESTORE_UI].\n" +
                 "LÍMITES: no inventes sensores si dicen '--', no puedes modificar hardware OBD ni apagar el motor.\n" +
@@ -2053,10 +2403,62 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                 // Bloqueado para Gemini por preferencia del usuario (solo manual en UI)
             }
             upper.startsWith("AVATAR_COLOR:") -> {
-                val c = tag.substringAfter(":").trim().toIntOrNull()?.coerceIn(0, 4) ?: return
-                asciiColorIdx = c
-                savePref { putInt("ascii_color_idx", c) }
-                applyAsciiColorPalette()
+                val rawVal = tag.substringAfter(":").trim()
+                val idx = rawVal.toIntOrNull()
+                if (idx != null) {
+                    asciiColorIdx = idx.coerceIn(0, 4)
+                    savePref { putInt("ascii_color_idx", asciiColorIdx) }
+                    applyAsciiColorPalette()
+                } else {
+                    val hex = if (rawVal.startsWith("#")) rawVal else "#$rawVal"
+                    if (::invaderSkullView.isInitialized) invaderSkullView.setCustomHexColor(hex)
+                    service.carplayServer.sendCommand("AVATAR_COLOR|$hex")
+                }
+            }
+            upper.startsWith("DBZ_AURA:") -> {
+                val lvl = tag.substringAfter(":").trim().toIntOrNull() ?: 1
+                val on = lvl > 0
+                val clamped = lvl.coerceIn(1, 3)
+                if (service.isAvatarOnScanner && ::invaderSkullView.isInitialized) {
+                    invaderSkullView.setDragonBallAura(on, clamped)
+                }
+                if (service.carplayServer.isConnected && !service.isAvatarOnScanner) {
+                    service.carplayServer.sendCommand("DBZ_AURA|${if (on) 1 else 0}|$clamped")
+                }
+                if (on) MidiFeedback.playVortexSpin()
+            }
+            upper.startsWith("ASCII_SHAPE:") -> {
+                val payload = tag.substringAfter(":").trim()
+                val key = payload.substringBefore("|").trim().lowercase(Locale.ROOT).ifEmpty { "sierpinski" }
+                val throwOut = payload.substringAfter("|", "1").trim() != "0"
+                triggerAsciiShape(key, throwOut)
+            }
+            upper.startsWith("CLONE_GUESS:") -> {
+                val n = tag.substringAfter(":").trim().toIntOrNull()?.coerceIn(2, 10) ?: 5
+                if (service.isAvatarOnScanner && ::invaderSkullView.isInitialized) {
+                    invaderSkullView.replayMaterialize()
+                    invaderSkullView.spawnClones(n, 9_500L)
+                }
+                if (service.carplayServer.isConnected && !service.isAvatarOnScanner) {
+                    service.carplayServer.sendCommand("CLONE_GUESS|$n")
+                }
+                MidiFeedback.playVortexSpin()
+            }
+            upper.startsWith("UI_COLOR:") -> {
+                val payload = tag.substringAfter(":").trim()
+                val hex = payload.substringBefore("|").trim().ifEmpty { "#FF2A6D" }
+                val dur = payload.substringAfter("|", "5500").trim().toLongOrNull()?.coerceIn(1000L, 120_000L) ?: 5_500L
+                applyTemporaryUiColorShift(hex, dur, syncCarplay = true)
+            }
+            upper.startsWith("OBD_PROBE:") -> {
+                val payload = tag.substringAfter(":").trim()
+                val pid = payload.substringBefore("|").trim()
+                val desc = payload.substringAfter("|", pid).trim()
+                if (pid.isNotEmpty()) {
+                    service.probeObdCommand(pid, desc) { raw, worked ->
+                        showTimedObdProbePopup(pid, desc, raw, worked)
+                    }
+                }
             }
             upper.startsWith("AVATAR_ZOOM:") -> {
                 val z = tag.substringAfter(":").trim().toIntOrNull()?.coerceIn(0, 4) ?: return
@@ -2083,6 +2485,42 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                 }
             }
             upper == "INSPECT_STATE" -> showStateAndDbInspectorDialog()
+            upper == "TRIP_SUMMARY" -> service.speakTripSummaryWithGemini()
+            upper.startsWith("GEO_SAVE:") -> {
+                val payload = tag.substringAfter(":").trim()
+                val place = payload.substringBefore("|", "Punto Vitara").trim().ifEmpty { "Punto Vitara" }
+                val mem = payload.substringAfter("|", payload).trim()
+                val lat = LocationContextHelper.lastLat
+                val lon = LocationContextHelper.lastLon
+                if (lat != null && lon != null && mem.isNotEmpty()) {
+                    service.voiceDb.saveGeoMemory(lat, lon, place, mem, service.currentSongTitle)
+                    service.logEvent("Geo-recuerdo guardado: $place")
+                }
+            }
+            upper.startsWith("PING_PONG:") -> {
+                val txt = tag.substringAfter(":").trim()
+                if (txt.isNotEmpty()) {
+                    if (::fallingDialogueView.isInitialized) {
+                        fallingDialogueView.launchPingPongToCarplay("ping-pong -> carplay", txt)
+                    }
+                    service.sendPingPongToCarplay(txt)
+                }
+            }
+            upper.startsWith("VIBRATE:") -> {
+                val payload = tag.substringAfter(":").trim()
+                val amp = payload.substringBefore("|", "85").trim().toIntOrNull()?.coerceIn(10, 100) ?: 85
+                val dur = payload.substringAfter("|", "350").trim().toLongOrNull()?.coerceIn(40L, 2500L) ?: 350L
+                triggerPhoneVibratePattern(longArrayOf(0L, dur), intensityPct = amp, durationScalePct = 100)
+            }
+            upper.startsWith("CLONE_AVATAR:") -> {
+                val n = tag.substringAfter(":").trim().toIntOrNull()?.coerceIn(1, 12) ?: 4
+                if (service.isAvatarOnScanner && ::invaderSkullView.isInitialized) {
+                    invaderSkullView.spawnClones(n)
+                }
+                if (service.carplayServer.isConnected && !service.isAvatarOnScanner) {
+                    service.carplayServer.sendCommand("CLONE_AVATAR|$n")
+                }
+            }
             upper.startsWith("SET_VAR:") -> {
                 val payload = tag.substringAfter(":").trim()
                 val k = payload.substringBefore("=").trim().lowercase(Locale.ROOT)
@@ -2154,6 +2592,68 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                 val sugg = payload.substringAfter("|", payload).trim()
                 if (sugg.isNotEmpty()) service.voiceDb.addSuggestion(area, sugg)
             }
+            upper.startsWith("ANIM_TALK:") -> {
+                val payload = tag.substringAfter(":").trim()
+                val clipPart = payload.substringBefore("|").trim()
+                val zoomPart = payload.substringAfter("|", "AUTO").trim().uppercase(Locale.ROOT)
+                val clips = clipPart.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                if (clips.isNotEmpty() && ::invaderSkullView.isInitialized) {
+                    invaderSkullView.setClipOverride("talk", clips, zoomPart)
+                }
+            }
+            upper.startsWith("ANIM_IDLE:") -> {
+                val payload = tag.substringAfter(":").trim()
+                val clipPart = payload.substringBefore("|").trim()
+                val zoomPart = payload.substringAfter("|", "AUTO").trim().uppercase(Locale.ROOT)
+                val clips = clipPart.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                if (clips.isNotEmpty() && ::invaderSkullView.isInitialized) {
+                    invaderSkullView.setClipOverride("idle", clips, zoomPart)
+                }
+            }
+            upper.startsWith("ANIM_DANCE:") -> {
+                val payload = tag.substringAfter(":").trim()
+                val clipPart = payload.substringBefore("|").trim()
+                val zoomPart = payload.substringAfter("|", "AUTO").trim().uppercase(Locale.ROOT)
+                val clips = clipPart.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                if (clips.isNotEmpty() && ::invaderSkullView.isInitialized) {
+                    invaderSkullView.setClipOverride("dance", clips, zoomPart)
+                    invaderSkullView.setMusicDance(true, null)
+                }
+            }
+            upper.startsWith("ANIM_LEARN_SONG:") -> {
+                val clipCsv = tag.substringAfter(":").trim()
+                val song = service.currentSongTitle
+                if (clipCsv.isNotEmpty() && song.isNotBlank() && !song.contains("Sin pista", true)) {
+                    service.voiceDb.saveAnimationSituation("song:$song", "dance", clipCsv, "AUTO", "GEMINI")
+                    val list = clipCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                    if (::invaderSkullView.isInitialized) invaderSkullView.setClipOverride("dance", list, "AUTO")
+                }
+            }
+            upper.startsWith("QUERY_MEMORY:") -> {
+                val payload = tag.substringAfter(":").trim()
+                val dayPart = payload.substringBefore("|", "all").trim()
+                val kwPart = payload.substringAfter("|", "").trim().ifEmpty { null }
+                val daysAgo = dayPart.toIntOrNull()
+                val mem = service.voiceDb.queryConversationMemory(kwPart, daysAgo, limit = 16)
+                val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+                val key = prefs.getString("gemini_api_key", "")?.trim().orEmpty()
+                val model = prefs.getString("gemini_model", GeminiClient.DEFAULT_MODEL)?.trim().orEmpty()
+                    .ifEmpty { GeminiClient.DEFAULT_MODEL }
+                if (key.isNotEmpty()) {
+                    val followPrompt = "Eres Alice. Lily te preguntó por recuerdos del historial. " +
+                        "Aquí están los registros reales de SQLite voice_logs:\n$mem\n" +
+                        "Respóndele en 1 o 2 frases cortas naturales y exactas con base en esos registros (sin markdown)."
+                    GeminiClient.askDetailed(key, followPrompt, model) { ans, _ ->
+                        val clean = ans?.let { GeminiResponseParser.parse(it).cleanReply }?.trim().orEmpty()
+                        if (clean.isNotEmpty()) {
+                            mainHandler.post {
+                                showVoicePopup("Alice (Memoria)", clean, confirmTrack = null)
+                                service.speak(clean)
+                            }
+                        }
+                    }
+                }
+            }
             upper.startsWith("MISCHIEF:") -> {
                 val kind = upper.substringAfter("MISCHIEF:").trim()
                 val action = when (kind) {
@@ -2206,6 +2706,15 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                     "CARPLAY_GHOST" -> BotMischiefEngine.allActions[52]
                     "CARPLAY_TILT" -> BotMischiefEngine.allActions[53]
                     "CARPLAY_SPIN_AVATAR" -> BotMischiefEngine.allActions[54]
+                    "UI_EXPLODE" -> BotMischiefEngine.allActions[55]
+                    "BUTTONS_FALL_OUT" -> BotMischiefEngine.allActions[56]
+                    "SCRAMBLE_LAYOUT" -> BotMischiefEngine.allActions[57]
+                    "EARTHQUAKE_CHAOS" -> BotMischiefEngine.allActions[58]
+                    "SPIRAL_VORTEX" -> BotMischiefEngine.allActions[59]
+                    "CARPLAY_UI_EXPLODE" -> BotMischiefEngine.allActions[60]
+                    "CARPLAY_BUTTONS_DROP" -> BotMischiefEngine.allActions[61]
+                    "CARPLAY_SWAP_PANELS" -> BotMischiefEngine.allActions[62]
+                    "CARPLAY_VORTEX" -> BotMischiefEngine.allActions[63]
                     else -> if (kind.startsWith("ID:")) {
                         val id = kind.substringAfter("ID:").toIntOrNull()?.coerceIn(0, BotMischiefEngine.allActions.lastIndex)
                         if (id != null) BotMischiefEngine.allActions[id] else BotMischiefEngine.pickNextDailyAction(this)
@@ -2700,10 +3209,290 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
             target.addView(b)
         }
 
-        // --- TAB 1: ESCÁNER ---
+        // --- TAB 1: ESCÁNER (de lo más nuevo arriba a lo más viejo abajo) ---
+        addLabBtn(scannerTabContainer, "🥱 Probar Aburrimiento + Abrir Mic") {
+            svc()?.triggerBoredomAndOpenMic()
+        }
+        addLabBtn(scannerTabContainer, "🔌 Sonda OBD2 en Tiempo Real (Bridge IA)") {
+            val presets = arrayOf(
+                "010F | Temp Aire Admisión",
+                "0111 | Mariposa TPS %",
+                "0142 | Voltaje Módulo Control",
+                "ATRV | Voltaje Batería ELM327",
+                "010B | Presión MAP",
+                "0100 | PIDs Soportados (01-20)",
+                "✏️ Escribir PID / AT manual"
+            )
+            val cmds = arrayOf("010F", "0111", "0142", "ATRV", "010B", "0100", "")
+            AlertDialog.Builder(this)
+                .setTitle("🔌 Sonda OBD2 en Tiempo Real")
+                .setItems(presets) { _, which ->
+                    val runProbe: (String, String) -> Unit = { pid, desc ->
+                        val s = svc()
+                        if (s == null) {
+                            Toast.makeText(this, "Servicio OBD no iniciado", Toast.LENGTH_SHORT).show()
+                        } else {
+                            s.probeObdCommand(pid, desc) { raw, worked ->
+                                showTimedObdProbePopup(pid, desc, raw, worked)
+                            }
+                        }
+                    }
+                    if (cmds[which].isNotEmpty()) {
+                        val desc = presets[which].substringAfter("|").trim()
+                        runProbe(cmds[which], desc)
+                    } else {
+                        val inp = EditText(this).apply { hint = "Ej: 010E, 0120, ATDP" }
+                        AlertDialog.Builder(this)
+                            .setTitle("Comando OBD2 / AT")
+                            .setView(inp)
+                            .setPositiveButton("Consultar") { _, _ ->
+                                val c = inp.text.toString().trim()
+                                if (c.isNotEmpty()) runProbe(c, "Sonda manual $c")
+                            }
+                            .setNegativeButton("Cancelar", null)
+                            .show()
+                    }
+                }
+                .setNegativeButton("Cerrar", null)
+                .show()
+        }
+        addLabBtn(scannerTabContainer, "🎨 Cambiar Colores UI (Cel + CarPlay, Temporal)") {
+            val names = arrayOf("💖 Neon Magenta (#FF2A6D)", "💠 Electric Cyan (#2DE2E6)", "⚡ Cyber Gold (#FFD166)", "🔮 Ultraviolet (#C77DFF)", "💚 Matrix Green (#00FF41)")
+            val hexes = arrayOf("#FF2A6D", "#2DE2E6", "#FFD166", "#C77DFF", "#00FF41")
+            AlertDialog.Builder(this)
+                .setTitle("🎨 Color Temporal en Ambas UIs (6s)")
+                .setItems(names) { _, which ->
+                    applyTemporaryUiColorShift(hexes[which], 6_000L, syncCarplay = true)
+                    Toast.makeText(this, "Color aplicado 6s (luego regresa al tema)", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Cerrar", null)
+                .show()
+        }
+        val freqUiOn = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE).getBoolean("freq_ui_colors_enabled", true)
+        addLabBtn(scannerTabContainer, "🌈 Colores UI por Frecuencias: ${if (freqUiOn) "ON" else "OFF"}") {
+            val next = !getSharedPreferences("lilyxm7", Context.MODE_PRIVATE).getBoolean("freq_ui_colors_enabled", true)
+            savePref { putBoolean("freq_ui_colors_enabled", next) }
+            Toast.makeText(this, "Colores UI por frecuencias: ${if (next) "ACTIVO" else "PAUSADO"}", Toast.LENGTH_SHORT).show()
+        }
+        addLabBtn(scannerTabContainer, "⚡ Aura Dragon Ball (SSJ / Blue / Ultra Instinto)") {
+            val opts = arrayOf("🟡 Super Saiyajin (Dorado)", "🔵 SSJ Blue (Cian)", "⚪ Ultra Instinto", "❌ Apagar Aura Ki")
+            AlertDialog.Builder(this)
+                .setTitle("⚡ Aura de Poder Dragon Ball")
+                .setItems(opts) { _, which ->
+                    val on = which < 3
+                    val lvl = (which + 1).coerceIn(1, 3)
+                    val s = svc()
+                    val onScanner = s?.isAvatarOnScanner != false
+                    if (onScanner) {
+                        invaderOverlay.visibility = View.VISIBLE
+                        invaderSkullView.visibility = View.VISIBLE
+                        invaderSkullView.setDragonBallAura(on, lvl)
+                    } else {
+                        s?.carplayServer?.sendCommand("DBZ_AURA|${if (on) 1 else 0}|$lvl")
+                        Toast.makeText(this, "Aura DBZ enviada al Avatar en CarPlay", Toast.LENGTH_SHORT).show()
+                    }
+                    if (on) {
+                        MidiFeedback.playVortexSpin()
+                        triggerPhoneVibratePattern(longArrayOf(0L, 140L, 45L, 220L))
+                    }
+                }
+                .setNegativeButton("Cerrar", null)
+                .show()
+        }
+        addLabBtn(scannerTabContainer, "🌀 Fractales & Formas ASCII (Materializar / Aventar)") {
+            val titles = AsciiShapeGenerator.catalog.map { "🚀 ${it.title}" }.toTypedArray()
+            AlertDialog.Builder(this)
+                .setTitle("🌀 Elige Fractal o Forma ASCII")
+                .setItems(titles) { _, which ->
+                    val spec = AsciiShapeGenerator.catalog[which]
+                    triggerAsciiShape(spec.key, throwOut = true)
+                    Toast.makeText(this, "Materializando y aventando: ${spec.title}", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Cerrar", null)
+                .show()
+        }
+        addLabBtn(scannerTabContainer, "🎭 Clones: Adivina Quién Soy (Ambos)") {
+            val s = svc()
+            val onScanner = s?.isAvatarOnScanner != false
+            if (onScanner) {
+                invaderOverlay.visibility = View.VISIBLE
+                invaderSkullView.visibility = View.VISIBLE
+                invaderSkullView.replayMaterialize()
+                invaderSkullView.spawnClones(5, 9_500L)
+            } else {
+                s?.carplayServer?.sendCommand("CLONE_GUESS|5")
+            }
+            MidiFeedback.playVortexSpin()
+            s?.speak("¡Adivina quién de todas soy la Alice verdadera, Lily!")
+        }
+        addLabBtn(scannerTabContainer, "🎭 Clonar Avatar (Multi-Clones)") {
+            val opts = arrayOf("2 clones", "4 clones", "6 clones", "8 clones (caos)", "Quitar clones")
+            val counts = intArrayOf(2, 4, 6, 8, 0)
+            AlertDialog.Builder(this)
+                .setTitle("🎭 Clonar Avatar en Pantalla")
+                .setItems(opts) { _, which ->
+                    val n = counts[which]
+                    val s = svc()
+                    val onScanner = s?.isAvatarOnScanner != false
+                    if (onScanner) {
+                        invaderOverlay.visibility = View.VISIBLE
+                        invaderSkullView.visibility = View.VISIBLE
+                        invaderSkullView.spawnClones(n, 9_500L)
+                    } else {
+                        s?.carplayServer?.sendCommand("CLONE_AVATAR|$n")
+                        Toast.makeText(this, "Clones enviados al Avatar en CarPlay", Toast.LENGTH_SHORT).show()
+                    }
+                    if (n > 0) MidiFeedback.playVortexSpin()
+                }
+                .setNegativeButton("Cerrar", null)
+                .show()
+        }
+        addLabBtn(scannerTabContainer, "🏎 Fuerzas G: Simular Frenón / Curva / Bache") {
+            val opts = arrayOf("🛑 Frenón brusco", "↪️ Curva cerrada derecha", "↩️ Curva cerrada izquierda", "🕳 Bache fuerte")
+            AlertDialog.Builder(this)
+                .setTitle("🏎 Simular Fuerzas G")
+                .setItems(opts) { _, which ->
+                    when (which) {
+                        0 -> triggerGForceReaction(0f, 1.3f, 0.2f, "¡Frenón brusco simulado!")
+                        1 -> triggerGForceReaction(1.35f, 0.1f, 0f, "¡Curva cerrada a la derecha!")
+                        2 -> triggerGForceReaction(-1.35f, 0.1f, 0f, "¡Curva cerrada a la izquierda!")
+                        else -> triggerGForceReaction(0.2f, 0.2f, 1.4f, "¡Pinche bache simulado!")
+                    }
+                }
+                .setNegativeButton("Cerrar", null)
+                .show()
+        }
+        val gLiveOn = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE).getBoolean("gforce_live_enabled", true)
+        addLabBtn(scannerTabContainer, "📡 Sensor Fuerzas G en Vivo: ${if (gLiveOn) "ON" else "OFF"}") {
+            val next = !getSharedPreferences("lilyxm7", Context.MODE_PRIVATE).getBoolean("gforce_live_enabled", true)
+            savePref { putBoolean("gforce_live_enabled", next) }
+            Toast.makeText(this, "Fuerzas G en vivo: ${if (next) "ACTIVO" else "PAUSADO"}", Toast.LENGTH_SHORT).show()
+        }
+        addLabBtn(scannerTabContainer, "💥 Probar Explosión MIDI + Vibración") {
+            MidiFeedback.playExplosion(0.8f)
+            triggerPhoneVibratePattern(longArrayOf(0L, 200L, 50L, 320L))
+        }
+        addLabBtn(scannerTabContainer, "📳 Configurar Vibración (Intensidad / Duración)") {
+            val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(10), dp(16), dp(4)) }
+            val lblAmp = TextView(this).apply { text = "Intensidad: ${currentVibIntensity()}%"; textSize = 13f }
+            val sbAmp = SeekBar(this).apply {
+                max = 90
+                progress = (currentVibIntensity() - 10).coerceIn(0, 90)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(s: SeekBar?, p: Int, f: Boolean) { lblAmp.text = "Intensidad: ${p + 10}%" }
+                    override fun onStartTrackingTouch(s: SeekBar?) {}
+                    override fun onStopTrackingTouch(s: SeekBar?) {}
+                })
+            }
+            val lblDur = TextView(this).apply { text = "Escala de duración: ${currentVibDurationScale()}%"; textSize = 13f }
+            val sbDur = SeekBar(this).apply {
+                max = 200
+                progress = (currentVibDurationScale() - 50).coerceIn(0, 200)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(s: SeekBar?, p: Int, f: Boolean) { lblDur.text = "Escala de duración: ${p + 50}%" }
+                    override fun onStartTrackingTouch(s: SeekBar?) {}
+                    override fun onStopTrackingTouch(s: SeekBar?) {}
+                })
+            }
+            box.addView(lblAmp); box.addView(sbAmp); box.addView(lblDur); box.addView(sbDur)
+            AlertDialog.Builder(this)
+                .setTitle("📳 Control de Vibración")
+                .setView(box)
+                .setPositiveButton("Guardar y Probar") { _, _ ->
+                    val amp = sbAmp.progress + 10
+                    val dur = sbDur.progress + 50
+                    savePref { putInt("vib_intensity", amp); putInt("vib_duration_scale", dur) }
+                    MidiFeedback.playBounceBoing()
+                    triggerPhoneVibratePattern(longArrayOf(0L, 140L, 60L, 220L), amp, dur)
+                }
+                .setNegativeButton("Cancelar", null)
+                .show()
+        }
+        addLabBtn(scannerTabContainer, "🏓 Ping-Pong Dual-Screen (Texto Grande + ASCII)") {
+            val s = svc()
+            val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+            val key = prefs.getString("gemini_api_key", "")?.trim().orEmpty()
+            val model = prefs.getString("gemini_model", GeminiClient.DEFAULT_MODEL)?.trim().orEmpty()
+                .ifEmpty { GeminiClient.DEFAULT_MODEL }
+            val fallbackPhrases = listOf(
+                "¡Órale CarPlay! Ahí te va este recado volando desde el S25 Ultra 🏓",
+                "¡Ey estéreo! ¿Si estás jalando chido o te mando refuerzos? 🚗💨",
+                "¡Cambio y fuera desde tu cel hasta la pantalla de la Vitara! ⚡",
+                "¡Ponte trucha Lily, que los textos ya cruzan de pantalla a pantalla! 🔥"
+            )
+            val launchMsg: (String, String) -> Unit = { title, text ->
+                if (::fallingDialogueView.isInitialized) {
+                    fallingDialogueView.launchPingPongToCarplay(title, text)
+                }
+                s?.sendPingPongToCarplay(text)
+            }
+            if (key.isNotEmpty()) {
+                val song = s?.currentSongTitle ?: "sin pista"
+                val spd = s?.latestTelemetry?.speedKmh ?: 0
+                val p = "Eres Alice en la Vitara de Lily (rola: '$song', velocidad: $spd km/h). " +
+                    "Escribe 1 frase cortita (máx 12 palabras), graciosa y pícara para aventarla volando del celular a la pantalla del CarPlay."
+                Toast.makeText(this, "Pidiendo frase Ping-Pong a Gemini...", Toast.LENGTH_SHORT).show()
+                GeminiClient.askDetailed(key, p, model) { reply, _ ->
+                    mainHandler.post {
+                        val txt = reply?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackPhrases.random()
+                        launchMsg("gemini -> carplay", txt)
+                    }
+                }
+            } else {
+                launchMsg("ping-pong -> carplay", fallbackPhrases.random())
+            }
+        }
+        addLabBtn(scannerTabContainer, "🔥 Simular Aura Turbo / Calor (55km/h · 87°C)") {
+            invaderSkullView.setObdAura(2900, 62, 88)
+            invaderSkullView.setClipOverride("idle", listOf("idle_angry01"), "AUTO")
+            svc()?.carplayServer?.sendCommand("OBD_AURA|2900|62|88")
+            mainHandler.postDelayed({
+                val t = svc()?.latestTelemetry
+                invaderSkullView.setObdAura(t?.rpm, t?.speedKmh, t?.coolantC)
+                invaderSkullView.clearClipOverride("idle")
+                svc()?.carplayServer?.sendCommand("OBD_AURA|${t?.rpm ?: 0}|${t?.speedKmh ?: 0}|${t?.coolantC ?: 0}")
+            }, 5_000L)
+        }
+        addLabBtn(scannerTabContainer, "📓 Resumen del Viaje (Caja Negra)") {
+            svc()?.speakTripSummaryWithGemini()
+        }
+        addLabBtn(scannerTabContainer, "📍 Guardar Recuerdo Aquí (Geo)") {
+            val lat = LocationContextHelper.lastLat
+            val lon = LocationContextHelper.lastLon
+            if (lat == null || lon == null) {
+                Toast.makeText(this, "Aún no hay coordenadas GPS", Toast.LENGTH_SHORT).show()
+            } else {
+                val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(8), dp(14), 0) }
+                val pIn = EditText(this).apply { hint = "Nombre del lugar (ej: Tacos el Güero)" }
+                val mIn = EditText(this).apply { hint = "Recuerdo (ej: Aquí nos reímos del tráfico)" }
+                box.addView(pIn); box.addView(mIn)
+                AlertDialog.Builder(this).setTitle("📍 Guardar Geo-Recuerdo").setView(box)
+                    .setPositiveButton("Guardar") { _, _ ->
+                        val pl = pIn.text.toString().trim().ifEmpty { "Punto Vitara" }
+                        val mm = mIn.text.toString().trim()
+                        if (mm.isNotEmpty()) {
+                            val s = svc()
+                            (s?.voiceDb ?: VoiceHistoryDb(this)).saveGeoMemory(lat, lon, pl, mm, s?.currentSongTitle.orEmpty())
+                            Toast.makeText(this, "Recuerdo guardado en $pl", Toast.LENGTH_SHORT).show()
+                        }
+                    }.setNegativeButton("Cancelar", null).show()
+            }
+        }
         addLabBtn(scannerTabContainer, "🎲 Lanzar acción random (no repite hoy)") {
             val action = BotMischiefEngine.pickNextDailyAction(this)
             svc()?.triggerMischief(action)
+        }
+        addLabBtn(scannerTabContainer, "💥 Explosión Total de UI") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[55])
+        }
+        addLabBtn(scannerTabContainer, "🌧 Lluvia de Botones UI") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[56])
+        }
+        addLabBtn(scannerTabContainer, "🔀 Revolver Posiciones UI") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[57])
+        }
+        addLabBtn(scannerTabContainer, "🌀 Vórtice Espiral UI") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[59])
         }
         addLabBtn(scannerTabContainer, "📉 Caer controles UI (gravedad)") {
             svc()?.triggerMischief(BotMischiefEngine.allActions[1])
@@ -2724,6 +3513,61 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         addLabBtn(scannerTabContainer, "🛠 Restaurar controles UI") {
             restoreUiControls()
         }
+        addLabBtn(scannerTabContainer, "⚡ Inyectar Conocimiento con Gemini") {
+            showInjectKnowledgeDialog()
+        }
+        addLabBtn(scannerTabContainer, "📚 Base SQLite (CRUD: Aprendido / Radio / Datos)") {
+            showSqliteCrudDialog()
+        }
+        addLabBtn(scannerTabContainer, "🔎 Inspector Estado & SQLite (Bridge IA)") {
+            showStateAndDbInspectorDialog()
+        }
+        addLabBtn(scannerTabContainer, "📋 Elegir de las 100 acciones") {
+            showAllMischiefActionsDialog()
+        }
+        addLabBtn(scannerTabContainer, "📰 Probar Chequeo de Noticias (CDMX)") {
+            fetchAndSpeakNews("Ciudad de México")
+        }
+        addLabBtn(scannerTabContainer, "⚡ Glitch Módem en el Avatar") {
+            invaderSpeechText.text = "Glitch de módem activo en el Avatar"
+            invaderSkullView.setMusicDance(true, "edm")
+            invaderSkullView.setModemSoundActive(true)
+            invaderOverlay.alpha = 1f
+            invaderOverlay.scaleX = 1f
+            invaderOverlay.scaleY = 1f
+            invaderOverlay.visibility = View.VISIBLE
+            mainHandler.postDelayed({ invaderSkullView.setModemSoundActive(false) }, 5_000L)
+        }
+        addLabBtn(scannerTabContainer, "💃 Probar Baile del Avatar por Género") {
+            val genres = arrayOf("Rock / Metal", "Electrónica / EDM", "Urbano / Hip-Hop", "Latino / Cumbia / Pop", "Chill / Balada")
+            val keys = arrayOf("rock", "edm", "hiphop", "cumbia", "chill")
+            AlertDialog.Builder(this)
+                .setTitle("Elige género para el Avatar")
+                .setItems(genres) { _, which ->
+                    invaderSpeechText.text = "Bailando: ${genres[which]} (toca para cerrar)"
+                    invaderSkullView.setMusicDance(true, keys[which])
+                    invaderOverlay.alpha = 1f
+                    invaderOverlay.scaleX = 1f
+                    invaderOverlay.scaleY = 1f
+                    invaderOverlay.visibility = View.VISIBLE
+                }
+                .setNegativeButton("Cerrar", null)
+                .show()
+        }
+        addLabBtn(scannerTabContainer, "🎙 Probar Modo Hablando (Zoom Presentadora)") {
+            invaderSpeechText.text = "Modo Presentadora de Noticias (toca para cerrar)"
+            invaderSkullView.setMusicDance(false, null)
+            invaderSkullView.setTalking(true)
+            invaderOverlay.alpha = 1f
+            invaderOverlay.scaleX = 1f
+            invaderOverlay.scaleY = 1f
+            invaderOverlay.visibility = View.VISIBLE
+            svc()?.speak("Reportando desde la cabina de la Vitara. Temperatura en orden y lista para el camino.")
+        }
+        addLabBtn(scannerTabContainer, "✨ Re-materializar Avatar (lluvia ASCII)") {
+            invaderSpeechText.text = "> materializando avatar ASCII..."
+            invaderSkullView.replayMaterialize()
+        }
         addLabBtn(scannerTabContainer, "🎭 Avatar aquí: Fijo / Quitar (para probar)") {
             if (invaderSkullView.visibility == View.VISIBLE) {
                 invaderSkullView.setMusicDance(false, null)
@@ -2742,61 +3586,6 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                 invaderOverlay.visibility = View.VISIBLE
                 invaderSkullView.visibility = View.VISIBLE
             }
-        }
-        addLabBtn(scannerTabContainer, "✨ Re-materializar Avatar (lluvia ASCII)") {
-            invaderSpeechText.text = "> materializando avatar ASCII..."
-            invaderSkullView.replayMaterialize()
-        }
-        addLabBtn(scannerTabContainer, "🎙 Probar Modo Hablando (Zoom Presentadora)") {
-            invaderSpeechText.text = "Modo Presentadora de Noticias (toca para cerrar)"
-            invaderSkullView.setMusicDance(false, null)
-            invaderSkullView.setTalking(true)
-            invaderOverlay.alpha = 1f
-            invaderOverlay.scaleX = 1f
-            invaderOverlay.scaleY = 1f
-            invaderOverlay.visibility = View.VISIBLE
-            svc()?.speak("Reportando desde la cabina de la Vitara. Temperatura en orden y lista para el camino.")
-        }
-        addLabBtn(scannerTabContainer, "💃 Probar Baile del Avatar por Género") {
-            val genres = arrayOf("Rock / Metal", "Electrónica / EDM", "Urbano / Hip-Hop", "Latino / Cumbia / Pop", "Chill / Balada")
-            val keys = arrayOf("rock", "edm", "hiphop", "cumbia", "chill")
-            AlertDialog.Builder(this)
-                .setTitle("Elige género para el Avatar")
-                .setItems(genres) { _, which ->
-                    invaderSpeechText.text = "Bailando: ${genres[which]} (toca para cerrar)"
-                    invaderSkullView.setMusicDance(true, keys[which])
-                    invaderOverlay.alpha = 1f
-                    invaderOverlay.scaleX = 1f
-                    invaderOverlay.scaleY = 1f
-                    invaderOverlay.visibility = View.VISIBLE
-                }
-                .setNegativeButton("Cerrar", null)
-                .show()
-        }
-        addLabBtn(scannerTabContainer, "⚡ Glitch Módem en el Avatar") {
-            invaderSpeechText.text = "Glitch de módem activo en el Avatar"
-            invaderSkullView.setMusicDance(true, "edm")
-            invaderSkullView.setModemSoundActive(true)
-            invaderOverlay.alpha = 1f
-            invaderOverlay.scaleX = 1f
-            invaderOverlay.scaleY = 1f
-            invaderOverlay.visibility = View.VISIBLE
-            mainHandler.postDelayed({ invaderSkullView.setModemSoundActive(false) }, 5_000L)
-        }
-        addLabBtn(scannerTabContainer, "📰 Probar Chequeo de Noticias (CDMX)") {
-            fetchAndSpeakNews("Ciudad de México")
-        }
-        addLabBtn(scannerTabContainer, "📋 Elegir de las 100 acciones") {
-            showAllMischiefActionsDialog()
-        }
-        addLabBtn(scannerTabContainer, "🔎 Inspector Estado & SQLite (Bridge IA)") {
-            showStateAndDbInspectorDialog()
-        }
-        addLabBtn(scannerTabContainer, "📚 Base SQLite (CRUD: Aprendido / Radio / Datos)") {
-            showSqliteCrudDialog()
-        }
-        addLabBtn(scannerTabContainer, "⚡ Inyectar Conocimiento con Gemini") {
-            showInjectKnowledgeDialog()
         }
         addLabBtn(scannerTabContainer, "💾 Respaldar SQLite (.db completo)") {
             val f = svc()?.voiceDb?.exportFullSqliteBackup(this)
@@ -2850,6 +3639,18 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         }
         addLabBtn(carplayTabContainer, "💫 CarPlay: Giro 720° Avatar") {
             svc()?.triggerMischief(BotMischiefEngine.allActions[54])
+        }
+        addLabBtn(carplayTabContainer, "💥 CarPlay: Explosión Total UI") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[60])
+        }
+        addLabBtn(carplayTabContainer, "🌧 CarPlay: Caída de Botones") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[61])
+        }
+        addLabBtn(carplayTabContainer, "🔀 CarPlay: Intercambiar Paneles") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[62])
+        }
+        addLabBtn(carplayTabContainer, "🌀 CarPlay: Vórtice Espiral") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[63])
         }
         addLabBtn(carplayTabContainer, "⏸ Broma CarPlay: Pausar música 3.5s") {
             svc()?.triggerMischief(BotMischiefEngine.allActions[3])
@@ -2924,8 +3725,45 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                 val zoomVals = floatArrayOf(0f, 1.0f, 1.45f, 1.85f, 2.25f)
                 if (::invaderSkullView.isInitialized) invaderSkullView.setZoomLevel(zoomVals[z])
             }
+            "vib_intensity" -> {
+                val v = value.toIntOrNull()?.coerceIn(10, 100) ?: return
+                savePref { putInt("vib_intensity", v) }
+            }
+            "vib_duration_scale" -> {
+                val v = value.toIntOrNull()?.coerceIn(50, 250) ?: return
+                savePref { putInt("vib_duration_scale", v) }
+            }
         }
         service?.recordRecentAction("Var $key=$value")
+    }
+
+    private fun showTimedObdProbePopup(pid: String, desc: String, rawReply: String, worked: Boolean) {
+        val statusIcon = if (worked) "✅ JALÓ" else "❌ SIN RESPUESTA"
+        val body = "Comando: $pid ($desc)\nEstado: $statusIcon (guardado en BD)\nRespuesta: $rawReply"
+        val bgHex = if (isDark) "#0B0914" else "#F6F3FF"
+        val borderHex = if (worked) (if (isDark) "#39E5B6" else "#0A9C6D") else "#FF2A6D"
+        val textHex = if (isDark) "#E9E4FF" else "#19142C"
+        val tv = TextView(this).apply {
+            text = "lily@vitara:~$ obd_probe $pid\n\n$body"
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(textHex))
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor(bgHex))
+                setStroke(dp(2), Color.parseColor(borderHex))
+                cornerRadius = dp(8).toFloat()
+            }
+        }
+        val dlg = AlertDialog.Builder(this)
+            .setView(tv)
+            .setPositiveButton("OK", null)
+            .create()
+        dlg.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dlg.show()
+        mainHandler.postDelayed({
+            if (dlg.isShowing && !isFinishing && !isDestroyed) dlg.dismiss()
+        }, 6_500L)
     }
 
     private fun showStateAndDbInspectorDialog() {
@@ -2992,7 +3830,7 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
             subRow.removeAllViews()
             listBox.removeAllViews()
 
-            listOf("⚙ Variables", "🗄 SQLite", "🧠 Snapshot", "📖 Nota App").forEachIndexed { idx, lbl ->
+            listOf("⚙ Vars", "🗄 SQLite", "🎬 Anims", "🧠 IA", "📖 App", "🗺 Geo", "🔌 OBD").forEachIndexed { idx, lbl ->
                 tabRow.addView(
                     makeMiniBtn(if (activeTab == idx) "[$lbl]" else lbl) {
                         activeTab = idx
@@ -3159,6 +3997,44 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                     }
                 }
                 2 -> {
+                    listBox.addView(TextView(this).apply {
+                        text = "Catálogo (${db.listAnimationCatalog().size} clips) — Toca para probar:"
+                        textSize = 11.5f; setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                        setPadding(0, dp(4), 0, dp(4))
+                    })
+                    for (a in db.listAnimationCatalog()) {
+                        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(3), 0, dp(3)) }
+                        val tv = TextView(this).apply {
+                            text = "[${a.animType}] ${a.clipName}\n${a.emotionTags}"
+                            textSize = 11f; typeface = Typeface.MONOSPACE
+                            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                        }
+                        row.addView(tv)
+                        row.addView(makeMiniBtn("▶") {
+                            if (::invaderSkullView.isInitialized) {
+                                invaderSkullView.setClipOverride(a.animType, listOf(a.clipName), "AUTO")
+                                invaderSkullView.setTalking(a.animType == "talk")
+                                invaderSkullView.setMusicDance(a.animType == "dance", null)
+                            }
+                        })
+                        listBox.addView(row)
+                    }
+                    val sits = db.listAnimationSituations(30)
+                    if (sits.isNotEmpty()) {
+                        listBox.addView(TextView(this).apply {
+                            text = "\nAprendido por situación / rola (${sits.size}):"
+                            textSize = 11.5f; setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                        })
+                        for (s in sits) {
+                            listBox.addView(TextView(this).apply {
+                                text = "• ${s.situationKey} -> ${s.clipNamesCsv} [${s.zoomMode}]"
+                                textSize = 11f; typeface = Typeface.MONOSPACE
+                                setPadding(0, dp(2), 0, dp(2))
+                            })
+                        }
+                    }
+                }
+                3 -> {
                     val snap = if (service != null) AppStateBridge.buildGeminiContextSnapshot(this, service)
                     else "Servicio no adjunto."
                     listBox.addView(makeMiniBtn("📋 Copiar Snapshot") {
@@ -3174,7 +4050,7 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                         setPadding(0, dp(8), 0, 0)
                     })
                 }
-                3 -> {
+                4 -> {
                     val note = AppStateBridge.getAppOverviewNote(this)
                     val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
                     btnRow.addView(makeMiniBtn("✏ Editar Nota") {
@@ -3197,6 +4073,62 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                         setTextIsSelectable(true)
                         setPadding(0, dp(8), 0, 0)
                     })
+                }
+                5 -> {
+                    listBox.addView(TextView(this).apply {
+                        text = "📍 Geo-Recuerdos (${db.listGeoMemories().size}):"
+                        textSize = 11.5f; setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                        setPadding(0, dp(4), 0, dp(4))
+                    })
+                    for (gm in db.listGeoMemories()) {
+                        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(3), 0, dp(3)) }
+                        row.addView(TextView(this).apply {
+                            text = "#${gm.id} ${gm.placeLabel} (${gm.radiusM}m)\n${gm.memoryText}"
+                            textSize = 11f; typeface = Typeface.MONOSPACE
+                            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                        })
+                        row.addView(makeMiniBtn("🗑") { db.deleteGeoMemory(gm.id); render() })
+                        listBox.addView(row)
+                    }
+                    listBox.addView(TextView(this).apply {
+                        text = "\n📓 Caja Negra — Últimos Viajes (${db.listTripLogs(10).size}):"
+                        textSize = 11.5f; setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                        setPadding(0, dp(8), 0, dp(4))
+                    })
+                    for (tl in db.listTripLogs(10)) {
+                        val mins = ((tl.endTs - tl.startTs) / 60_000L).coerceAtLeast(1L)
+                        listBox.addView(TextView(this).apply {
+                            text = "• ${mins}m | Max ${tl.maxSpeed}km/h | ${tl.maxRpm}rpm | ${tl.maxCoolant}°C\n  ${tl.summary.take(120)}"
+                            textSize = 10.5f; typeface = Typeface.MONOSPACE
+                            setPadding(0, dp(3), 0, dp(3))
+                        })
+                    }
+                }
+                6 -> {
+                    val probes = db.listObdProbes(onlyWorked = false)
+                    val okCount = probes.count { it.worked }
+                    listBox.addView(TextView(this).apply {
+                        text = "🔌 Sondas OBD2 (${okCount} jalaron / ${probes.size} probadas):"
+                        textSize = 11.5f; setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                        setPadding(0, dp(4), 0, dp(4))
+                    })
+                    for (pr in probes) {
+                        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(3), 0, dp(3)) }
+                        row.addView(TextView(this).apply {
+                            val badge = if (pr.worked) "✅" else "❌"
+                            text = "$badge ${pr.pidCmd} · ${pr.description}\n  -> ${pr.lastRawReply}"
+                            textSize = 10.8f; typeface = Typeface.MONOSPACE
+                            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                        })
+                        row.addView(makeMiniBtn("▶") {
+                            service?.probeObdCommand(pr.pidCmd, pr.description) { raw, worked ->
+                                showTimedObdProbePopup(pr.pidCmd, pr.description, raw, worked)
+                                render()
+                            }
+                        })
+                        row.addView(makeMiniBtn("🗑") { db.deleteObdProbe(pr.id); render() })
+                        listBox.addView(row)
+                    }
                 }
             }
         }
@@ -3845,7 +4777,13 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         voicePopup?.dismiss()
         if (confirmTrack == null && ::fallingDialogueView.isInitialized) {
             fallingDialogueView.setDarkMode(isDark)
-            fallingDialogueView.showDialogue(title, body)
+            fallingDialogueView.bringToFront()
+            if (carplayLinked && kotlin.random.Random.nextFloat() < 0.28f) {
+                fallingDialogueView.launchPingPongToCarplay(title, body)
+                svc()?.sendPingPongToCarplay(body)
+            } else {
+                fallingDialogueView.showDialogue(title, body)
+            }
             return
         }
         val bgHex = if (isDark) "#0B0914" else "#F6F3FF"

@@ -13,9 +13,10 @@ import kotlin.random.Random
 
 /**
  * Overlay de diálogo sobre el avatar ASCII:
- * - Aparece arriba del avatar con efecto máquina de escribir estilo terminal.
- * - Después de unos segundos, cada letra se desprende y cae hacia abajo rotando al azar.
- * - Si llega un diálogo nuevo antes de que termine, las letras anteriores se caen de inmediato.
+ * - Aparece abajo sobre la zona de ondas con efecto máquina de escribir estilo terminal.
+ * - Al terminar de mostrarse, el marco del cuadro se desmantela en 4 bordes y las letras
+ *   salen botando en una explosión hacia arriba y los lados antes de caer por gravedad.
+ * - Si llega un diálogo nuevo antes de que termine, las letras anteriores explotan y caen de inmediato.
  */
 class FallingDialogueView(context: Context) : View(context) {
 
@@ -45,13 +46,15 @@ class FallingDialogueView(context: Context) : View(context) {
     private var lastFrameMs = 0L
     private var revealChars = 0
     private var holdDurationMs = 3600L
+    private var pingPongMode = false
+    private val avatarAsciiRamp = " .:-=+*#%@AYys"
 
     private val density = resources.displayMetrics.density
 
     private val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.5f * density
+        strokeWidth = 1.6f * density
     }
     private val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
@@ -89,27 +92,71 @@ class FallingDialogueView(context: Context) : View(context) {
         }
     }
 
+    private fun launchExplosion(list: List<Glyph>, instant: Boolean) {
+        if (!instant) MidiFeedback.playExplosion(0.32f)
+        val cx = if (cardRect.width() > 0f) cardRect.centerX() else width * 0.5f
+        for (g in list) {
+            val dx = g.baseX - cx
+            g.startDelayMs = if (instant) 0L else Random.nextLong(0L, 140L)
+            g.vx = dx * 1.45f + (Random.nextFloat() * 240f - 120f) * density
+            g.vy = -(Random.nextFloat() * 230f + 190f) * density
+            g.vRot = (Random.nextFloat() * 520f - 260f)
+        }
+    }
+
+    private fun launchPingPongExplosion(list: List<Glyph>) {
+        for (g in list) {
+            g.startDelayMs = Random.nextLong(0L, 90L)
+            g.vx = (Random.nextFloat() * 440f + 480f) * density
+            g.vy = (Random.nextFloat() * 240f - 120f) * density
+            g.vRot = (Random.nextFloat() * 360f - 180f)
+        }
+    }
+
+    fun launchPingPongToCarplay(title: String, body: String) {
+        val cleanBody = body.replace("\r", "").trim()
+        if (cleanBody.isEmpty()) return
+        MidiFeedback.playPingPongLaunch()
+        if (state != STATE_IDLE && glyphs.isNotEmpty()) {
+            val count = if (state == STATE_TYPING) revealChars.coerceIn(0, glyphs.size) else glyphs.size
+            val prev = glyphs.subList(0, count).filter { it.alpha > 0.05f }
+            launchExplosion(prev, instant = true)
+            fallingGlyphs.addAll(prev)
+        }
+        pingPongMode = true
+        textPaint.textSize = 19.5f * density
+        textPaint.typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        headerText = "lily@vitara:~$ ${title.lowercase()}"
+        bodyText = "> $cleanBody"
+        revealChars = 0
+        holdDurationMs = 1250L
+        state = STATE_TYPING
+        stateStartMs = SystemClock.uptimeMillis()
+        lastFrameMs = stateStartMs
+        glyphs.clear()
+        visibility = VISIBLE
+        if (width > 0 && height > 0) buildGlyphLayout(width, height)
+        invalidate()
+    }
+
     fun showDialogue(title: String, body: String) {
         val cleanBody = body.replace("\r", "").trim()
         if (cleanBody.isEmpty()) return
+        pingPongMode = false
+        textPaint.textSize = 13.5f * density
+        textPaint.typeface = Typeface.MONOSPACE
 
-        // Si había un diálogo previo visible, suelta de inmediato sus letras hacia abajo
         if (state != STATE_IDLE && glyphs.isNotEmpty()) {
             val count = if (state == STATE_TYPING) revealChars.coerceIn(0, glyphs.size) else glyphs.size
-            for (i in 0 until count) {
-                val g = glyphs[i]
-                if (g.alpha > 0.05f) {
-                    g.startDelayMs = 0L
-                    g.vy = g.vy.coerceAtLeast(110f * density)
-                    fallingGlyphs.add(g)
-                }
-            }
+            val prev = glyphs.subList(0, count).filter { it.alpha > 0.05f }
+            launchExplosion(prev, instant = true)
+            fallingGlyphs.addAll(prev)
         }
 
         headerText = "lily@vitara:~$ ${title.lowercase()}"
         bodyText = "> $cleanBody"
         revealChars = 0
-        holdDurationMs = (2800L + cleanBody.length * 24L).coerceIn(3200L, 6200L)
+        holdDurationMs = (2600L + cleanBody.length * 22L).coerceIn(3000L, 5800L)
         state = STATE_TYPING
         stateStartMs = SystemClock.uptimeMillis()
         lastFrameMs = stateStartMs
@@ -167,12 +214,12 @@ class FallingDialogueView(context: Context) : View(context) {
                             baseY = baselineY,
                             x = cursorX,
                             y = baselineY,
-                            vx = Random.nextFloat() * 70f * density - 35f * density,
-                            vy = Random.nextFloat() * 40f * density + 15f * density,
+                            vx = 0f,
+                            vy = 0f,
                             rot = 0f,
-                            vRot = (Random.nextFloat() * 440f - 220f) * if (Random.nextBoolean()) 1f else -1f,
+                            vRot = 0f,
                             alpha = 1f,
-                            startDelayMs = Random.nextLong(0L, 680L)
+                            startDelayMs = 0L
                         )
                     )
                 }
@@ -225,11 +272,10 @@ class FallingDialogueView(context: Context) : View(context) {
         val now = SystemClock.uptimeMillis()
         val dt = ((now - lastFrameMs).coerceIn(1L, 50L)) / 1000f
         lastFrameMs = now
-        val gravity = 680f * density
+        val gravity = 720f * density
         val maxFallY = height.toFloat() + 40f * density
         var needNextFrame = false
 
-        // 1) Dibuja las letras de diálogos anteriores que ya van cayendo
         if (fallingGlyphs.isNotEmpty()) {
             val it = fallingGlyphs.iterator()
             while (it.hasNext()) {
@@ -238,11 +284,10 @@ class FallingDialogueView(context: Context) : View(context) {
                 g.x += g.vx * dt
                 g.y += g.vy * dt
                 g.rot += g.vRot * dt
-                val fadeStart = height * 0.65f
-                if (g.y > fadeStart) {
-                    g.alpha = (1f - (g.y - fadeStart) / (height * 0.35f).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                if (g.y > height * 0.72f && g.vy > 0f) {
+                    g.alpha = (1f - (g.y - height * 0.72f) / (height * 0.28f).coerceAtLeast(1f)).coerceIn(0f, 1f)
                 }
-                if (g.y < maxFallY && g.alpha > 0.02f) {
+                if (g.y < maxFallY && g.alpha > 0.02f && g.x > -40f && g.x < width + 40f) {
                     needNextFrame = true
                     textPaint.alpha = (g.alpha * 255f).toInt().coerceIn(0, 255)
                     canvas.save()
@@ -255,14 +300,12 @@ class FallingDialogueView(context: Context) : View(context) {
             }
         }
 
-        // 2) Dibuja el diálogo actual
         if (state != STATE_IDLE && glyphs.isNotEmpty()) {
             when (state) {
                 STATE_TYPING -> {
                     val elapsed = now - stateStartMs
                     val totalChars = glyphs.size
-                    val charsPerSec = 55f
-                    revealChars = ceil(elapsed / 1000f * charsPerSec).toInt().coerceAtMost(totalChars)
+                    revealChars = ceil(elapsed / 1000f * 55f).toInt().coerceAtMost(totalChars)
                     drawCardBackdrop(canvas, 1f)
                     drawHeader(canvas, 1f)
                     textPaint.alpha = 255
@@ -280,11 +323,53 @@ class FallingDialogueView(context: Context) : View(context) {
                     val elapsed = now - stateStartMs
                     drawCardBackdrop(canvas, 1f)
                     drawHeader(canvas, 1f)
-                    textPaint.alpha = 255
+                    val camoWindow = (holdDurationMs - elapsed).coerceAtLeast(0L)
+                    val camoRatio = if (camoWindow < 480L) (1f - camoWindow / 480f) * 0.45f else 0f
+                    val baseColor = textPaint.color
                     for (g in glyphs) {
-                        canvas.drawText(g.ch, g.baseX, g.baseY, textPaint)
+                        if (camoRatio > 0f && Random.nextFloat() < camoRatio) {
+                            textPaint.color = if (Random.nextBoolean()) Color.parseColor("#FF2A6D") else Color.parseColor("#2DE2E6")
+                            textPaint.alpha = 235
+                            val ch = avatarAsciiRamp[Random.nextInt(1, avatarAsciiRamp.length)].toString()
+                            canvas.drawText(ch, g.baseX, g.baseY, textPaint)
+                        } else {
+                            textPaint.color = baseColor
+                            textPaint.alpha = 255
+                            canvas.drawText(g.ch, g.baseX, g.baseY, textPaint)
+                        }
                     }
+                    textPaint.color = baseColor
                     if (elapsed >= holdDurationMs) {
+                        state = STATE_DISMANTLE
+                        stateStartMs = now
+                    }
+                    needNextFrame = true
+                }
+                STATE_DISMANTLE -> {
+                    val elapsed = now - stateStartMs
+                    val t = (elapsed / 300f).coerceIn(0f, 1f)
+                    drawDismantledCard(canvas, t)
+                    drawHeader(canvas, 1f - t)
+                    val baseColor = textPaint.color
+                    for (g in glyphs) {
+                        if (Random.nextFloat() < (0.35f + t * 0.55f)) {
+                            textPaint.color = if (Random.nextBoolean()) Color.parseColor("#FF2A6D") else Color.parseColor("#2DE2E6")
+                            textPaint.alpha = 240
+                            val ch = avatarAsciiRamp[Random.nextInt(1, avatarAsciiRamp.length)].toString()
+                            canvas.drawText(ch, g.baseX, g.baseY, textPaint)
+                        } else {
+                            textPaint.color = baseColor
+                            textPaint.alpha = 255
+                            canvas.drawText(g.ch, g.baseX, g.baseY, textPaint)
+                        }
+                    }
+                    textPaint.color = baseColor
+                    if (t >= 1f) {
+                        if (pingPongMode) {
+                            launchPingPongExplosion(glyphs)
+                        } else {
+                            launchExplosion(glyphs, instant = false)
+                        }
                         state = STATE_FALLING
                         stateStartMs = now
                     }
@@ -292,11 +377,6 @@ class FallingDialogueView(context: Context) : View(context) {
                 }
                 STATE_FALLING -> {
                     val elapsed = now - stateStartMs
-                    val cardFade = (1f - elapsed / 380f).coerceIn(0f, 1f)
-                    if (cardFade > 0.01f) {
-                        drawCardBackdrop(canvas, cardFade)
-                        drawHeader(canvas, cardFade)
-                    }
                     var anyAlive = false
                     for (g in glyphs) {
                         if (elapsed < g.startDelayMs) {
@@ -309,11 +389,10 @@ class FallingDialogueView(context: Context) : View(context) {
                         g.x += g.vx * dt
                         g.y += g.vy * dt
                         g.rot += g.vRot * dt
-                        val fadeStart = height * 0.65f
-                        if (g.y > fadeStart) {
-                            g.alpha = (1f - (g.y - fadeStart) / (height * 0.35f).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        if (g.y > height * 0.72f && g.vy > 0f) {
+                            g.alpha = (1f - (g.y - height * 0.72f) / (height * 0.28f).coerceAtLeast(1f)).coerceIn(0f, 1f)
                         }
-                        if (g.y < maxFallY && g.alpha > 0.02f) {
+                        if (g.y < maxFallY && g.alpha > 0.02f && g.x > -40f && g.x < width + 40f) {
                             anyAlive = true
                             textPaint.alpha = (g.alpha * 255f).toInt().coerceIn(0, 255)
                             canvas.save()
@@ -339,6 +418,43 @@ class FallingDialogueView(context: Context) : View(context) {
         }
     }
 
+    private fun drawDismantledCard(canvas: Canvas, t: Float) {
+        val prevCardAlpha = cardPaint.alpha
+        val prevBorderAlpha = borderPaint.alpha
+        cardPaint.alpha = (prevCardAlpha * (1f - t)).toInt().coerceIn(0, 255)
+        canvas.drawRoundRect(cardRect, 8f * density, 8f * density, cardPaint)
+
+        borderPaint.alpha = (prevBorderAlpha * (1f - t)).toInt().coerceIn(0, 255)
+        val spread = 24f * density * t
+        // Top, Bottom, Left, Right borders detach and spin outward
+        canvas.save()
+        canvas.translate(0f, -spread * 1.1f)
+        canvas.rotate(-5f * t, cardRect.centerX(), cardRect.top)
+        canvas.drawLine(cardRect.left, cardRect.top, cardRect.right, cardRect.top, borderPaint)
+        canvas.restore()
+
+        canvas.save()
+        canvas.translate(0f, spread * 0.7f)
+        canvas.rotate(6f * t, cardRect.centerX(), cardRect.bottom)
+        canvas.drawLine(cardRect.left, cardRect.bottom, cardRect.right, cardRect.bottom, borderPaint)
+        canvas.restore()
+
+        canvas.save()
+        canvas.translate(-spread, 0f)
+        canvas.rotate(-8f * t, cardRect.left, cardRect.centerY())
+        canvas.drawLine(cardRect.left, cardRect.top, cardRect.left, cardRect.bottom, borderPaint)
+        canvas.restore()
+
+        canvas.save()
+        canvas.translate(spread, 0f)
+        canvas.rotate(8f * t, cardRect.right, cardRect.centerY())
+        canvas.drawLine(cardRect.right, cardRect.top, cardRect.right, cardRect.bottom, borderPaint)
+        canvas.restore()
+
+        cardPaint.alpha = prevCardAlpha
+        borderPaint.alpha = prevBorderAlpha
+    }
+
     private fun drawCardBackdrop(canvas: Canvas, alphaFactor: Float) {
         val prevCardAlpha = cardPaint.alpha
         val prevBorderAlpha = borderPaint.alpha
@@ -362,6 +478,7 @@ class FallingDialogueView(context: Context) : View(context) {
         private const val STATE_IDLE = 0
         private const val STATE_TYPING = 1
         private const val STATE_HOLDING = 2
-        private const val STATE_FALLING = 3
+        private const val STATE_DISMANTLE = 3
+        private const val STATE_FALLING = 4
     }
 }

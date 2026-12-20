@@ -48,6 +48,11 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
         fun onSpeechStateChanged(speaking: Boolean)
         fun onCarplayCoverGallery(bitmaps: List<Bitmap>)
         fun onAvatarLocationChanged(onScanner: Boolean, reasonPhrase: String?)
+        fun onSongAnimationClips(clipNames: List<String>?, zoomMode: String?)
+        fun onWeatherModeChanged(isRain: Boolean, isNight: Boolean)
+        fun onObdAuraChanged(rpm: Int?, speedKmh: Int?, coolantC: Int?)
+        fun onMusicVisualFx(fxType: String, param: String, argInt: Int)
+        fun onOpenMicRequested()
     }
 
     companion object {
@@ -145,19 +150,92 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
     private var lastRandomSpeechHopMs = 0L
     private var lastUserVoiceMs = System.currentTimeMillis()
     private var lastSilenceQuipMs = 0L
+    @Volatile
+    private var openMicAfterSpeech = false
 
     fun markUserSpoke() {
         lastUserVoiceMs = System.currentTimeMillis()
     }
 
+    fun triggerBoredomAndOpenMic() {
+        val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+        val key = prefs.getString("gemini_api_key", "")?.trim().orEmpty()
+        val model = prefs.getString("gemini_model", GeminiClient.DEFAULT_MODEL)?.trim().orEmpty()
+            .ifEmpty { GeminiClient.DEFAULT_MODEL }
+        val promptMode = prefs.getBoolean("prompt_mode_enabled", false)
+        val silentMin = ((System.currentTimeMillis() - lastUserVoiceMs) / 60_000L).coerceAtLeast(4L)
+        val localFallbacks = listOf(
+            "¿Qué pedo Lily, no quieres hablar conmigo o qué? Ándale, te abro el micro, dime algo.",
+            "Oye Lily, ya me aburrí de que estés tan callada... ahí te va el micrófono, cotorréame.",
+            "¿No quieres platicar o qué onda? Ya te abrí el micro para que me digas algo."
+        )
+        val fallback = localFallbacks[kotlin.random.Random.nextInt(localFallbacks.size)]
+        val speakAndArm: (String) -> Unit = { line ->
+            openMicAfterSpeech = true
+            speak(line)
+            if (!ttsReady || prefs.getBoolean("muted", false)) {
+                openMicAfterSpeech = false
+                mainHandler.postDelayed({ uiListener?.onOpenMicRequested() }, 900L)
+            }
+        }
+        if (promptMode && key.isNotEmpty()) {
+            val p = "Eres Alice en la Vitara de Lily. Lleva $silentMin minutos sin hablarte (suena: $currentSongTitle). " +
+                "Di 1 frase corta pícara y medio grosera de compas reclamándole que no quiere hablar contigo y avisándole que ya le abriste el micrófono."
+            GeminiClient.askDetailed(key, p, model) { reply, err ->
+                mainHandler.post {
+                    if (!reply.isNullOrBlank()) {
+                        speakAndArm(reply)
+                    } else {
+                        if (!err.isNullOrBlank()) appendLog("Aburrimiento Gemini ERROR: $err")
+                        speakAndArm(fallback)
+                    }
+                }
+            }
+        } else {
+            speakAndArm(fallback)
+        }
+    }
+
     private val silenceAndPresenceRunnable = object : Runnable {
         override fun run() {
+            LocationContextHelper.refreshAsync(this@LilyScannerService)
             val now = System.currentTimeMillis()
             val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
             val key = prefs.getString("gemini_api_key", "")?.trim().orEmpty()
             val model = prefs.getString("gemini_model", GeminiClient.DEFAULT_MODEL)?.trim().orEmpty()
                 .ifEmpty { GeminiClient.DEFAULT_MODEL }
             val promptMode = prefs.getBoolean("prompt_mode_enabled", false)
+
+            // 0) Refrescar clima/noche periódicamente (máx cada 15 min)
+            if (System.currentTimeMillis() - lastWeatherCheckMs >= 15 * 60_000L) {
+                refreshWeatherAndPush()
+            }
+
+            // 0.5) Geofencing de recuerdos ("Aquí pasó esto")
+            val lat = LocationContextHelper.lastLat
+            val lon = LocationContextHelper.lastLon
+            if (lat != null && lon != null) {
+                val mem = voiceDb.findTriggeredGeoMemory(lat, lon)
+                if (mem != null) {
+                    appendLog("Geo-recuerdo disparado: ${mem.placeLabel}")
+                    if (promptMode && key.isNotEmpty()) {
+                        val gp = "Eres Alice en la Vitara de Lily. Acaban de pasar por '${mem.placeLabel}', donde Lily guardó este recuerdo: '${mem.memoryText}'. Coméntalo en 1 frase nostálgica o pícara (sin markdown)."
+                        GeminiClient.askDetailed(key, gp, model) { reply, _ ->
+                            if (!reply.isNullOrBlank()) mainHandler.post { speak(reply) }
+                        }
+                    } else {
+                        speak("Oye Lily, pasamos por ${mem.placeLabel}. Me acuerdo: ${mem.memoryText}")
+                    }
+                }
+            }
+
+            // 0.7) De vez en cuando clonar el avatar cuando está bailando o aburrida
+            if ((isSongPlaying || kotlin.random.Random.nextFloat() < 0.22f) && kotlin.random.Random.nextFloat() < 0.25f) {
+                val cloneCount = kotlin.random.Random.nextInt(2, 6)
+                if (carplayServer.isConnected && !isAvatarOnScanner) {
+                    carplayServer.sendCommand("CLONE_AVATAR|$cloneCount")
+                }
+            }
 
             // 1) Si el avatar está en el celular dejando el CarPlay solo
             if (isAvatarOnScanner && carplayServer.isConnected && kotlin.random.Random.nextFloat() < 0.55f) {
@@ -169,18 +247,24 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
                 } else if (!promptMode) {
                     speak("No ma, ya dejé el CarPlay solo allá en el tablero por andar aquí en tu cel, Lily.")
                 }
-            } else if (promptMode && key.isNotEmpty() && now - lastUserVoiceMs >= 4 * 60_000L && now - lastSilenceQuipMs >= 5 * 60_000L) {
-                // 2) Modo Prompt ON + silencio prolongado: contar minutos y tirarle carrilla con Gemini
+            } else if (now - lastUserVoiceMs >= 4 * 60_000L && now - lastSilenceQuipMs >= 5 * 60_000L) {
+                // 2) Silencio prolongado / aburrimiento: comentar ubicación o reclamar y abrir micrófono automático
                 lastSilenceQuipMs = now
-                val silentMin = ((now - lastUserVoiceMs) / 60_000L).coerceAtLeast(4L)
-                val p = "Llevas $silentMin minutos en silencio sin que tu mejor amiga Lily te hable en la Vitara (suena: $currentSongTitle). " +
-                    "Di 1 frase corta pícara y medio grosera de compas reclamando por qué está tan callada."
-                GeminiClient.askDetailed(key, p, model) { reply, err ->
-                    if (!reply.isNullOrBlank()) {
-                        mainHandler.post { speak(reply) }
-                    } else if (!err.isNullOrBlank()) {
-                        appendLog("Silencio Gemini ERROR: $err")
+                val loc = LocationContextHelper.currentLocationSummary
+                val useLocationQuip = promptMode && key.isNotEmpty() &&
+                    LocationContextHelper.lastLat != null && kotlin.random.Random.nextFloat() < 0.35f
+                if (useLocationQuip) {
+                    val p = "Eres Alice en la Vitara de Lily. Ubicación actual: $loc. " +
+                        "Di 1 dato curioso o recomendación breve de algo cercano por esta zona (máximo 18 palabras, sin markdown)."
+                    GeminiClient.askDetailed(key, p, model) { reply, err ->
+                        if (!reply.isNullOrBlank()) {
+                            mainHandler.post { speak(reply) }
+                        } else if (!err.isNullOrBlank()) {
+                            appendLog("Silencio Gemini ERROR: $err")
+                        }
                     }
+                } else {
+                    triggerBoredomAndOpenMic()
                 }
             }
             mainHandler.postDelayed(this, 3 * 60_000L)
@@ -191,6 +275,18 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
     private var stoppedStartMs = 0L
     private var fastStartMs = 0L
     private var lastSassyCommentMs = 0L
+    private var tripStartMs = 0L
+    private var tripMaxSpeed = 0
+    private var tripMaxCoolant = 0
+    private var tripMaxRpm = 0
+    private val tripZones = LinkedHashSet<String>()
+    private val tripTracks = LinkedHashSet<String>()
+    private var lastObdAuraPushMs = 0L
+    var lastWeatherIsRain = false
+        private set
+    var lastWeatherIsNight = false
+        private set
+    private var lastWeatherCheckMs = 0L
     private val slowPhrases = listOf(
         "¿Por qué vamos tan lento? ¡Acelérale tantito!",
         "El tráfico está cabrón por aquí, ¿eh? Paciencia.",
@@ -221,6 +317,69 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
         mainHandler.removeCallbacks(djDropRunnable)
         val delayMs = kotlin.random.Random.nextLong(6 * 60_000L, 8 * 60_000L + 1L)
         mainHandler.postDelayed(djDropRunnable, delayMs)
+    }
+
+    private val sentMusicShapes = HashSet<String>()
+    private val musicFxRunnable = object : Runnable {
+        override fun run() {
+            if (isSongPlaying && !isTtsSpeaking) {
+                val pick = kotlin.random.Random.nextInt(3)
+                val shouldSpeak = kotlin.random.Random.nextFloat() < 0.35f
+                when (pick) {
+                    0 -> {
+                        val n = kotlin.random.Random.nextInt(2, 5)
+                        uiListener?.onMusicVisualFx("CLONE", "", n)
+                        if (carplayServer.isConnected) carplayServer.sendCommand("CLONE_AVATAR|$n")
+                        if (shouldSpeak) {
+                            speakAliceEvent(
+                                "Acabas de clonarte en $n copias bailando al ritmo de '$currentSongTitle'. Di 1 frase corta graciosa sobre tus clones.",
+                                "¡Ya saqué $n clones a bailar contigo esta rola, Lily!"
+                            )
+                        }
+                    }
+                    1 -> {
+                        val spec = AsciiShapeGenerator.catalog[kotlin.random.Random.nextInt(AsciiShapeGenerator.catalog.size)]
+                        val cached = voiceDb.getAsciiShape(spec.key)
+                        val grid = if (cached != null) cached.gridText else {
+                            val g = AsciiShapeGenerator.generate(spec.key)
+                            voiceDb.saveAsciiShape(spec.key, spec.title, g)
+                            g
+                        }
+                        uiListener?.onMusicVisualFx("SHAPE", spec.key, 1)
+                        if (carplayServer.isConnected) {
+                            val b64 = if (sentMusicShapes.add(spec.key)) {
+                                android.util.Base64.encodeToString(grid.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+                            } else ""
+                            carplayServer.sendCommand("SHAPE|${spec.key}|1|$b64")
+                        }
+                        if (shouldSpeak) {
+                            speakAliceEvent(
+                                "Acabas de materializar y aventar un fractal/forma ASCII (${spec.title}) mientras suena '$currentSongTitle'. Di 1 frase corta pícara.",
+                                "Ahí te va un ${spec.title} ASCII volando al ritmo de la rola."
+                            )
+                        }
+                    }
+                    else -> {
+                        val lvl = kotlin.random.Random.nextInt(1, 4)
+                        uiListener?.onMusicVisualFx("DBZ_AURA", "1", lvl)
+                        if (carplayServer.isConnected) carplayServer.sendCommand("DBZ_AURA|1|$lvl")
+                        if (shouldSpeak) {
+                            speakAliceEvent(
+                                "Se activó tu aura de Ki estilo Dragon Ball nivel $lvl por la música '$currentSongTitle'. Di 1 frase corta épica de anime.",
+                                "¡Subiendo el Ki al ritmo de esta rola, Lily!"
+                            )
+                        }
+                    }
+                }
+            }
+            scheduleNextMusicFx()
+        }
+    }
+
+    private fun scheduleNextMusicFx() {
+        mainHandler.removeCallbacks(musicFxRunnable)
+        val delayMs = kotlin.random.Random.nextLong(28_000L, 48_000L + 1L)
+        mainHandler.postDelayed(musicFxRunnable, delayMs)
     }
 
     private val recentActionsLock = Any()
@@ -343,6 +502,113 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
         mainHandler.postDelayed(mischiefRunnable, delayMs)
     }
 
+    fun refreshWeatherAndPush() {
+        lastWeatherCheckMs = System.currentTimeMillis()
+        WeatherFetcher.fetchWeatherContext(LocationContextHelper.lastLat, LocationContextHelper.lastLon) { w ->
+            mainHandler.post {
+                lastWeatherIsRain = w.isRain
+                lastWeatherIsNight = w.isNight
+                uiListener?.onWeatherModeChanged(w.isRain, w.isNight)
+                if (carplayServer.isConnected) {
+                    carplayServer.sendCommand("WEATHER|${if (w.isRain) 1 else 0}|${if (w.isNight) 1 else 0}")
+                }
+                appendLog("Clima ASCII: lluvia=${w.isRain}, noche=${w.isNight}, temp=${w.tempC ?: "--"}°C")
+            }
+        }
+    }
+
+    fun sendPingPongToCarplay(text: String) {
+        val clean = text.replace("\n", " ").replace("|", " ").trim().take(140)
+        if (clean.isEmpty()) return
+        if (carplayServer.isConnected) {
+            carplayServer.sendCommand("PINGPONG|$clean")
+            appendLog("Ping-Pong -> CarPlay: $clean")
+        } else {
+            appendLog("Ping-Pong local (CarPlay offline): $clean")
+        }
+    }
+
+    fun saveCurrentTripIfActive(resetAfter: Boolean = true, summaryNote: String = "Viaje en Vitara"): Boolean {
+        if (tripStartMs <= 0L) return false
+        val endMs = System.currentTimeMillis()
+        val durSec = (endMs - tripStartMs) / 1000L
+        if (durSec < 15L && resetAfter) {
+            tripStartMs = 0L
+            return false
+        }
+        val zones = if (tripZones.isEmpty()) LocationContextHelper.currentLocationSummary.take(40) else tripZones.joinToString(" -> ")
+        val tracks = tripTracks.joinToString(" | ")
+        voiceDb.saveTripLog(
+            startTs = tripStartMs,
+            endTs = endMs,
+            maxSpeed = tripMaxSpeed,
+            maxCoolant = tripMaxCoolant,
+            maxRpm = tripMaxRpm,
+            zonesCsv = zones,
+            tracksCsv = tracks,
+            summary = summaryNote
+        )
+        appendLog("Caja Negra guardada: ${durSec / 60}m, max ${tripMaxSpeed}km/h, ${tripMaxCoolant}°C")
+        if (resetAfter) {
+            tripStartMs = 0L
+            tripMaxSpeed = 0
+            tripMaxCoolant = 0
+            tripMaxRpm = 0
+            tripZones.clear()
+            tripTracks.clear()
+        }
+        return true
+    }
+
+    fun speakTripSummaryWithGemini() {
+        val activeDurMin = if (tripStartMs > 0L) ((System.currentTimeMillis() - tripStartMs) / 60_000L).coerceAtLeast(1L) else 0L
+        val latest = if (tripStartMs > 0L) {
+            TripLogEntry(
+                id = 0L,
+                startTs = tripStartMs,
+                endTs = System.currentTimeMillis(),
+                maxSpeed = tripMaxSpeed,
+                maxCoolant = tripMaxCoolant,
+                maxRpm = tripMaxRpm,
+                zonesCsv = tripZones.joinToString(" -> ").ifEmpty { LocationContextHelper.currentLocationSummary },
+                tracksCsv = tripTracks.joinToString(", ").ifEmpty { currentSongTitle },
+                summary = "Viaje en curso"
+            )
+        } else {
+            voiceDb.listTripLogs(1).firstOrNull()
+        }
+
+        if (latest == null) {
+            speak("Todavía no hay datos de viaje registrados en la caja negra, Lily. Enciende la Vitara o date un rol.")
+            return
+        }
+
+        val mins = if (activeDurMin > 0L) activeDurMin else ((latest.endTs - latest.startTs) / 60_000L).coerceAtLeast(1L)
+        val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+        val key = prefs.getString("gemini_api_key", "")?.trim().orEmpty()
+        val model = prefs.getString("gemini_model", GeminiClient.DEFAULT_MODEL)?.trim().orEmpty()
+            .ifEmpty { GeminiClient.DEFAULT_MODEL }
+        val fallback = "Caja negra: $mins minutos de rol, máxima ${latest.maxSpeed} por hora, ${latest.maxRpm} RPM, motor máximo ${latest.maxCoolant} grados."
+        if (key.isEmpty()) {
+            speak(fallback)
+            return
+        }
+        val prompt = "Eres Alice, copiloto de la caja negra de la Vitara de Lily. Resume este viaje en 2 frases épicas/graciosas mexicanas (sin markdown): " +
+            "Duración ${mins} min, velocidad máx ${latest.maxSpeed} km/h, RPM máx ${latest.maxRpm}, temperatura máx ${latest.maxCoolant}°C, " +
+            "zonas: '${latest.zonesCsv.take(90)}', rolas: '${latest.tracksCsv.take(100)}'."
+        GeminiClient.askDetailed(key, prompt, model) { reply, err ->
+            mainHandler.post {
+                if (!reply.isNullOrBlank()) {
+                    if (tripStartMs > 0L) saveCurrentTripIfActive(resetAfter = false, summaryNote = reply.take(160))
+                    speak(reply)
+                } else {
+                    if (!err.isNullOrBlank()) appendLog("Caja Negra Gemini ERROR: $err")
+                    speak(fallback)
+                }
+            }
+        }
+    }
+
     fun moveAvatarToCarplay(phrase: String? = "Me regreso al CarPlay, ahí nos vemos en el estéreo.") {
         isAvatarOnScanner = false
         recordRecentAction("Avatar -> CarPlay")
@@ -428,7 +694,11 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
             MischiefEffect.CARPLAY_BOUNCE,
             MischiefEffect.CARPLAY_GHOST,
             MischiefEffect.CARPLAY_TILT,
-            MischiefEffect.CARPLAY_SPIN_AVATAR -> {
+            MischiefEffect.CARPLAY_SPIN_AVATAR,
+            MischiefEffect.CARPLAY_UI_EXPLODE,
+            MischiefEffect.CARPLAY_BUTTONS_DROP,
+            MischiefEffect.CARPLAY_SWAP_PANELS,
+            MischiefEffect.CARPLAY_VORTEX -> {
                 if (carplayServer.isConnected) {
                     carplayServer.sendCommand("MISCHIEF|${action.effect.name}|${action.speech}")
                 }
@@ -506,6 +776,7 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
                         carplayServer.sendCommand(if (dark) "THEME:DARK" else "THEME:LIGHT")
 
                         val timeStr = SimpleDateFormat("H:mm", Locale.getDefault()).format(Date())
+                        refreshWeatherAndPush()
                         WeatherFetcher.fetchAmbientTemp { ambientC ->
                             mainHandler.post {
                                 val tempPart = if (ambientC != null) ", estamos a $ambientC grados afuera" else ""
@@ -624,6 +895,7 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
         carplayServer.start()
         scheduleNextMischief()
         scheduleNextDjDrop()
+        scheduleNextMusicFx()
         mainHandler.removeCallbacks(silenceAndPresenceRunnable)
         mainHandler.postDelayed(silenceAndPresenceRunnable, 3 * 60_000L)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -677,6 +949,22 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
         spokenOnline = false
         fanAlertActive = false
         highAlertSpoken = false
+    }
+
+    fun probeObdCommand(pidCmd: String, description: String, onDone: (rawReply: String, worked: Boolean) -> Unit) {
+        val clean = pidCmd.trim().uppercase(Locale.ROOT)
+        obdClient.sendRawObdCommand(clean) { raw ->
+            val upper = raw.uppercase(Locale.ROOT)
+            val worked = raw.isNotBlank() &&
+                !upper.contains("NO DATA") &&
+                !upper.contains("ERROR") &&
+                !upper.contains("UNABLE") &&
+                !upper.contains("SIN CONEXION") &&
+                upper != "?"
+            voiceDb.saveObdProbe(clean, description, raw, worked)
+            appendLog("OBD Bridge [$clean] (${if (worked) "OK" else "FAIL"}): $raw")
+            mainHandler.post { onDone(raw, worked) }
+        }
     }
 
     fun selectVoice(index: Int, announce: Boolean = false) {
@@ -734,6 +1022,7 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
     }
 
     fun stopAllAndExit() {
+        saveCurrentTripIfActive(resetAfter = true)
         obdClient.stop()
         carplayServer.stop()
         tts?.stop()
@@ -797,6 +1086,12 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
                 carplayServer.sendCommand("DUCK:0")
                 mainHandler.post {
                     uiListener?.onSpeechStateChanged(false)
+                    if (openMicAfterSpeech) {
+                        openMicAfterSpeech = false
+                        mainHandler.postDelayed({
+                            uiListener?.onOpenMicRequested()
+                        }, 260L)
+                    }
                     if (tempCameForSpeech) {
                         tempCameForSpeech = false
                         mainHandler.postDelayed({
@@ -821,6 +1116,12 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
                 carplayServer.sendCommand("DUCK:0")
                 mainHandler.post {
                     uiListener?.onSpeechStateChanged(false)
+                    if (openMicAfterSpeech) {
+                        openMicAfterSpeech = false
+                        mainHandler.postDelayed({
+                            uiListener?.onOpenMicRequested()
+                        }, 260L)
+                    }
                     if (tempCameForSpeech) {
                         tempCameForSpeech = false
                         mainHandler.postDelayed({
@@ -849,7 +1150,30 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
     private fun handleTelemetry(tel: VitaraTelemetry) {
         latestTelemetry = tel
         uiListener?.onTelemetryChanged(tel)
+        uiListener?.onObdAuraChanged(tel.rpm, tel.speedKmh, tel.coolantC)
         updateNotification(force = false)
+
+        val nowMs = System.currentTimeMillis()
+        if (carplayServer.isConnected && (nowMs - lastObdAuraPushMs >= 1200L)) {
+            lastObdAuraPushMs = nowMs
+            carplayServer.sendCommand("OBD_AURA|${tel.rpm ?: 0}|${tel.speedKmh ?: 0}|${tel.coolantC ?: 0}")
+        }
+
+        if (tel.ecuOnline) {
+            if (tripStartMs == 0L) tripStartMs = nowMs
+            val sp = tel.speedKmh ?: 0
+            val cl = tel.coolantC ?: 0
+            val rp = tel.rpm ?: 0
+            if (sp > tripMaxSpeed) tripMaxSpeed = sp
+            if (cl > tripMaxCoolant) tripMaxCoolant = cl
+            if (rp > tripMaxRpm) tripMaxRpm = rp
+            val zoneLabel = LocationContextHelper.currentLocationSummary.substringBefore(" (").trim()
+            if (zoneLabel.isNotEmpty() && !zoneLabel.startsWith("Ubicación no", ignoreCase = true) && tripZones.size < 8) {
+                tripZones.add(zoneLabel.take(36))
+            }
+        } else if (tripStartMs > 0L) {
+            saveCurrentTripIfActive(resetAfter = true)
+        }
 
         val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
         val fanAlertThreshold = prefs.getInt("fan_alert_threshold", 87).coerceIn(78, 100)
@@ -1107,6 +1431,45 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
     fun getLogsText(): String =
         if (logLines.isEmpty()) "Logs listos.\n" else logLines.joinToString("\n")
 
+    private fun applyLearnedOrGeminiSongAnimations(title: String) {
+        if (title.isBlank() || title.contains("Sin pista", ignoreCase = true)) return
+        val learned = voiceDb.getAnimationSituation("song:$title")
+        if (learned != null) {
+            val list = learned.clipNamesCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            mainHandler.post { uiListener?.onSongAnimationClips(list, learned.zoomMode) }
+            return
+        }
+        val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+        val key = prefs.getString("gemini_api_key", "")?.trim().orEmpty()
+        val model = prefs.getString("gemini_model", GeminiClient.DEFAULT_MODEL)?.trim().orEmpty()
+            .ifEmpty { GeminiClient.DEFAULT_MODEL }
+        if (!isPromptModeEnabled() || key.isEmpty()) {
+            mainHandler.post { uiListener?.onSongAnimationClips(null, "AUTO") }
+            return
+        }
+        val danceCatalog = voiceDb.listAnimationCatalog("dance")
+            .filter { it.enabled }
+            .joinToString(", ") { "${it.clipName}(${it.emotionTags.take(25)})" }
+        val prompt = "Elige de 2 a 4 IDs de baile para la canción \"$title\". " +
+            "Catálogo: $danceCatalog. " +
+            "Responde SOLO los IDs separados por coma (ej: cumbia01,pop02,generic01)."
+        GeminiClient.askDetailed(key, prompt, model) { out, _ ->
+            if (!out.isNullOrBlank()) {
+                val validNames = voiceDb.listAnimationCatalog("dance").map { it.clipName }.toSet()
+                val chosen = out.lowercase(Locale.ROOT)
+                    .split(Regex("[,\\s\\n]+"))
+                    .map { it.trim() }
+                    .filter { it in validNames }
+                    .distinct()
+                    .take(5)
+                if (chosen.isNotEmpty()) {
+                    voiceDb.saveAnimationSituation("song:$title", "dance", chosen.joinToString(","), "AUTO", "GEMINI")
+                    mainHandler.post { uiListener?.onSongAnimationClips(chosen, "AUTO") }
+                }
+            }
+        }
+    }
+
     private fun syncFftCacheTicker() {
         if (fftCacheHit && isSongPlaying && !cachedTrackFft.isNullOrEmpty()) {
             if (!fftTickerRunning) {
@@ -1126,8 +1489,15 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
         if (!valid) return
 
         val tid = voiceDb.trackIdFor(title)
+        if (playing) {
+            tripTracks.add(title.take(48))
+        }
         if (tid.isNotEmpty() && tid != activeFftTrackId) {
+            uiListener?.onMusicVisualFx("CLEAR", "", 0)
             if (carplayServer.isConnected) {
+                carplayServer.sendCommand("DBZ_AURA|0|1")
+                carplayServer.sendCommand("CLONE_AVATAR|0")
+                carplayServer.sendCommand("NOTE_FLY")
                 val genre = availableTracks.firstOrNull { it.title.equals(title, ignoreCase = true) }?.genre
                 val allowed = voiceDb.allowedDanceClipsForGenre(genre)
                 if (allowed.isNotEmpty()) {
@@ -1166,6 +1536,7 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
 
         if (title != currentCoverTrack) {
             currentCoverTrack = title
+            applyLearnedOrGeminiSongAnimations(title)
             AlbumCoverFetcher.fetchCoverGallery(this, title) { gallery ->
                 val primary = gallery.firstOrNull()
                 val asciiNotif = primary?.let { AlbumCoverFetcher.toAsciiNotificationBitmap(it) }

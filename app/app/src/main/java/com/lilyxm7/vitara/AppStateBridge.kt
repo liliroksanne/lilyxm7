@@ -71,9 +71,11 @@ object AppStateBridge {
             AppVarEntry("muted", "Voz silenciada (muted)", prefs.getBoolean("muted", false).toString(), "bool"),
             AppVarEntry("logs_enabled", "Logs activos (logs_enabled)", prefs.getBoolean("logs_enabled", true).toString(), "bool"),
             AppVarEntry("fan_alert_threshold", "Umbral ventilador °C", fanThresh.toString(), "int"),
-            AppVarEntry("ascii_density", "Densidad ASCII (1-5)", prefs.getInt("ascii_density", 2).coerceIn(1, 5).toString(), "int"),
+            AppVarEntry("ascii_density", "Densidad ASCII (1-10)", prefs.getInt("ascii_density", 2).coerceIn(1, 10).toString(), "int"),
             AppVarEntry("ascii_color_idx", "Color ASCII (0-4)", prefs.getInt("ascii_color_idx", 0).coerceIn(0, 4).toString(), "int"),
             AppVarEntry("ascii_zoom_idx", "Zoom ASCII (0-4)", prefs.getInt("ascii_zoom_idx", 0).coerceIn(0, 4).toString(), "int"),
+            AppVarEntry("vib_intensity", "Intensidad Vibración (10-100%)", prefs.getInt("vib_intensity", 85).coerceIn(10, 100).toString(), "int"),
+            AppVarEntry("vib_duration_scale", "Duración Vibración (50-250%)", prefs.getInt("vib_duration_scale", 120).coerceIn(50, 250).toString(), "int"),
             AppVarEntry("gemini_model", "Modelo Gemini", prefs.getString("gemini_model", GeminiClient.DEFAULT_MODEL) ?: GeminiClient.DEFAULT_MODEL, "string"),
             AppVarEntry("carplay_connected", "CarPlay enlazado", (server?.isConnected == true).toString(), "readonly"),
             AppVarEntry("carplay_vol", "Volumen CarPlay %", (server?.currentVolume ?: 0).toString(), "readonly"),
@@ -120,6 +122,11 @@ object AppStateBridge {
         val radioCount = db.countTable("radio_phrases")
         val factsCount = db.countTable("track_facts")
         val danceCount = db.countTable("dance_rules")
+        val animCatalog = db.listAnimationCatalog().filter { it.enabled }
+        val animByCat = listOf("dance", "idle", "talk").joinToString(" | ") { cat ->
+            val names = animCatalog.filter { it.animType == cat }.joinToString(",") { it.clipName }
+            "$cat=[$names]"
+        }
         val suggList = db.listSuggestions(limit = 3)
         val fftCount = db.fftCacheTrackCount()
 
@@ -137,12 +144,14 @@ object AppStateBridge {
             .ifEmpty { "vacío" }
 
         return "App=LilyXM7(OBD2 Vitara 2008 + VLinker FS) <-> MonCarPlay(puerto 8790, música MP3, FFT, avatar ASCII)\n" +
-            "Hora=$timeStr | Vars=[$varsCompact] | OBD=[$obdCompact] | CarPlay=[$carplayCompact]\n" +
+            "Hora=$timeStr | Ubicación=${LocationContextHelper.currentLocationSummary} | Vars=[$varsCompact] | OBD=[$obdCompact] | CarPlay=[$carplayCompact]\n" +
             "SQLite=[voice_rules:$rulesCount, voice_logs:$logsCount, radio_phrases:$radioCount, track_facts:$factsCount, dance_rules:$danceCount, app_suggestions:${suggList.size}+, fft_tracks:$fftCount]\n" +
+            "Últimos turnos hoy: ${db.getRecentTurnsSummary(4)}\n" +
             "Muestra voice_rules: $recentRules\n" +
             "Muestra radio_phrases: $recentRadio\n" +
             "Muestra track_facts: $recentFacts\n" +
             "Muestra app_suggestions: $recentSugg\n" +
+            "Catálogo Animaciones (cuerpo completo, puedes usar zoom AUTO/FULL/MEDIUM/FACE): $animByCat\n" +
             "Acciones recientes: ${service.getRecentActionsContext(6)}"
     }
 }

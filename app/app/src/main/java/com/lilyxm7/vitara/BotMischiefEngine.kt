@@ -56,7 +56,16 @@ enum class MischiefEffect {
     CARPLAY_BOUNCE,
     CARPLAY_GHOST,
     CARPLAY_TILT,
-    CARPLAY_SPIN_AVATAR
+    CARPLAY_SPIN_AVATAR,
+    UI_EXPLODE,
+    BUTTONS_FALL_OUT,
+    SCRAMBLE_LAYOUT,
+    EARTHQUAKE_CHAOS,
+    SPIRAL_VORTEX,
+    CARPLAY_UI_EXPLODE,
+    CARPLAY_BUTTONS_DROP,
+    CARPLAY_SWAP_PANELS,
+    CARPLAY_VORTEX
 }
 
 data class MischiefAction(
@@ -127,7 +136,16 @@ object BotMischiefEngine {
         MischiefAction(51, "CarPlay: Rebote de avatar", "Puse al avatar a rebotar como pelota en el CarPlay.", MischiefEffect.CARPLAY_BOUNCE),
         MischiefAction(52, "CarPlay: Parpadeo fantasma", "Modo fantasma intermitente en la pantalla del estéreo.", MischiefEffect.CARPLAY_GHOST),
         MischiefAction(53, "CarPlay: Tablero mareado", "El CarPlay anda medio mareado inclinándose de lado.", MischiefEffect.CARPLAY_TILT),
-        MischiefAction(54, "CarPlay: Giro 720° avatar", "¡Doble giro del avatar allá en el estéreo!", MischiefEffect.CARPLAY_SPIN_AVATAR)
+        MischiefAction(54, "CarPlay: Giro 720° avatar", "¡Doble giro del avatar allá en el estéreo!", MischiefEffect.CARPLAY_SPIN_AVATAR),
+        MischiefAction(55, "Explosión total de UI", "¡BUM! Exploté toda la interfaz en mil pedazos... ahorita la armo.", MischiefEffect.UI_EXPLODE),
+        MischiefAction(56, "Lluvia de botones", "Se soltaron todos los botones de la app y van pa' abajo.", MischiefEffect.BUTTONS_FALL_OUT),
+        MischiefAction(57, "Revoltijo de paneles", "Te cambié de lugar todas las tarjetas y botones nomás pa' despistar.", MischiefEffect.SCRAMBLE_LAYOUT),
+        MischiefAction(58, "Caos sísmico", "¡Terremoto grado diez en el escáner de la Vitara!", MischiefEffect.EARTHQUAKE_CHAOS),
+        MischiefAction(59, "Vórtice espiral", "Absorbiendo toda la interfaz en un vórtice espacial...", MischiefEffect.SPIRAL_VORTEX),
+        MischiefAction(60, "CarPlay: Explosión total UI", "¡BUM en el estéreo! Explotó toda la pantalla del CarPlay.", MischiefEffect.CARPLAY_UI_EXPLODE),
+        MischiefAction(61, "CarPlay: Caída de botones", "Se cayeron todos los botones de arriba del CarPlay.", MischiefEffect.CARPLAY_BUTTONS_DROP),
+        MischiefAction(62, "CarPlay: Intercambio de paneles", "Cambié de lado el reproductor y el avatar en el estéreo.", MischiefEffect.CARPLAY_SWAP_PANELS),
+        MischiefAction(63, "CarPlay: Vórtice espiral", "Remolino total en el CarPlay!", MischiefEffect.CARPLAY_VORTEX)
     )
 
     private val quips = listOf(

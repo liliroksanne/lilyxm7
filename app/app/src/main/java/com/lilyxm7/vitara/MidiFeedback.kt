@@ -7,6 +7,7 @@ import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.random.Random
 
 /**
  * Sintetizador ligero de tonos MIDI para dar feedback auditivo al conducir
@@ -41,6 +42,128 @@ object MidiFeedback {
             intArrayOf(60, 90),
             volume = 0.48f
         )
+    }
+
+    fun playExplosion(volume: Float = 0.68f) {
+        executor.execute {
+            runCatching {
+                val durMs = 390
+                val count = (SAMPLE_RATE * durMs) / 1000
+                val pcm = ShortArray(count)
+                var phase = 0.0
+                for (i in 0 until count) {
+                    val p = i.toFloat() / count.toFloat()
+                    val env = (1f - p).pow(1.45f)
+                    val freq = 175.0 - 140.0 * p.toDouble()
+                    phase += 2.0 * PI * freq / SAMPLE_RATE
+                    val sub = sin(phase) * 0.62
+                    val noise = (Random.nextFloat() * 2f - 1f).toDouble() * 0.58 * (1.0 - p * 0.4)
+                    val sample = ((sub + noise) * env * volume * Short.MAX_VALUE).toInt()
+                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    pcm[i] = sample.toShort()
+                }
+                writePcm(pcm, durMs.toLong() + 60L)
+            }
+        }
+    }
+
+    fun playUiChaos() {
+        playSequence(
+            intArrayOf(84, 80, 76, 71, 65, 60),
+            intArrayOf(34, 34, 34, 34, 42, 75),
+            volume = 0.58f
+        )
+    }
+
+    fun playPingPongLaunch() {
+        playSequence(
+            intArrayOf(72, 76, 79, 84, 88),
+            intArrayOf(28, 28, 28, 34, 65),
+            volume = 0.62f
+        )
+    }
+
+    fun playBounceBoing() {
+        executor.execute {
+            runCatching {
+                val durMs = 170
+                val count = (SAMPLE_RATE * durMs) / 1000
+                val pcm = ShortArray(count)
+                var phase = 0.0
+                for (i in 0 until count) {
+                    val p = i.toFloat() / count.toFloat()
+                    val env = (1f - p * 0.7f)
+                    val freq = 220.0 + sin(p * PI * 1.35) * 290.0
+                    phase += 2.0 * PI * freq / SAMPLE_RATE
+                    val sample = (sin(phase) * env * 0.55f * Short.MAX_VALUE).toInt()
+                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    pcm[i] = sample.toShort()
+                }
+                writePcm(pcm, durMs.toLong() + 50L)
+            }
+        }
+    }
+
+    fun playVortexSpin() {
+        executor.execute {
+            runCatching {
+                val durMs = 280
+                val count = (SAMPLE_RATE * durMs) / 1000
+                val pcm = ShortArray(count)
+                var phase = 0.0
+                for (i in 0 until count) {
+                    val p = i.toFloat() / count.toFloat()
+                    val env = if (p < 0.1f) p / 0.1f else (1f - p).coerceAtLeast(0.05f)
+                    val freq = 340.0 + sin(p * PI) * 760.0
+                    phase += 2.0 * PI * freq / SAMPLE_RATE
+                    val wave = sin(phase) * 0.7 + sin(phase * 1.5) * 0.3
+                    val sample = (wave * env * 0.56f * Short.MAX_VALUE).toInt()
+                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    pcm[i] = sample.toShort()
+                }
+                writePcm(pcm, durMs.toLong() + 50L)
+            }
+        }
+    }
+
+    fun playGlitchZap() {
+        playSequence(
+            intArrayOf(88, 75, 91, 70),
+            intArrayOf(24, 24, 24, 48),
+            volume = 0.55f
+        )
+    }
+
+    private fun writePcm(pcm: ShortArray, sleepMs: Long) {
+        val minBuf = AudioTrack.getMinBufferSize(
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(4096)
+
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setSampleRate(SAMPLE_RATE)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            .setBufferSizeInBytes(minBuf)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+
+        track.play()
+        track.write(pcm, 0, pcm.size)
+        Thread.sleep(sleepMs)
+        track.stop()
+        track.release()
     }
 
     private fun midiToHz(note: Int): Double =
