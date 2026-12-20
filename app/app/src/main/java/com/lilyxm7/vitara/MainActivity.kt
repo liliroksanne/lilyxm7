@@ -1,0 +1,4251 @@
+package com.lilyxm7.vitara
+
+import android.Manifest
+import android.animation.LayoutTransition
+import android.animation.ValueAnimator
+import android.app.AlertDialog
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.PorterDuff
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
+import android.net.Uri
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.Voice
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.Spinner
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import java.text.Normalizer
+import java.util.Locale
+
+class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
+
+    companion object {
+        private const val ACTION_USB_PERMISSION = "com.lilyxm7.vitara.USB_PERMISSION"
+    }
+
+    private lateinit var usbManager: UsbManager
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var isListening = false
+
+    private var isDark = false
+    private var muted = false
+    private var fanAlertThreshold = 87
+    private var fanOffThreshold = 80
+    private var lastTempValue: Int? = null
+    private var currentTempColor = Color.parseColor("#8A82B0")
+
+    private lateinit var rootFrame: FrameLayout
+    private lateinit var coverBgView: ImageView
+    private lateinit var asciiBackdrop: AsciiRainBackdropView
+    private lateinit var scrollView: ScrollView
+    private lateinit var rootLayout: LinearLayout
+    private var appVersion = "2.2.0"
+
+    private lateinit var titleText: TextView
+    private lateinit var statusPill: TextView
+    private lateinit var tempText: TextView
+    private lateinit var zoneText: TextView
+    private lateinit var rpmText: TextView
+    private lateinit var speedText: TextView
+    private lateinit var voltText: TextView
+    private lateinit var thresholdText: TextView
+    private lateinit var carplayStatusText: TextView
+    private lateinit var nowPlayingText: TextView
+    private lateinit var logTitleText: TextView
+    private lateinit var logText: TextView
+    private lateinit var btnConnect: Button
+    private lateinit var btnSim: Button
+    private lateinit var btnTheme: Button
+    private lateinit var btnMute: Button
+    private lateinit var btnTestVoice: Button
+    private lateinit var btnMic: Button
+    private lateinit var btnPrev: Button
+    private lateinit var btnTogglePlay: Button
+    private lateinit var btnNext: Button
+    private lateinit var voiceSpinner: Spinner
+    private lateinit var btnDisconnect: Button
+    private lateinit var btnStopBg: Button
+    private lateinit var btnCopyLogs: Button
+    private lateinit var tempCard: LinearLayout
+    private lateinit var statsCard: LinearLayout
+    private lateinit var carplayCard: LinearLayout
+    private lateinit var sliderCard: LinearLayout
+    private lateinit var logCard: LinearLayout
+    private lateinit var configPanel: LinearLayout
+
+    private var spanishVoices: List<Voice> = emptyList()
+    private var currentVoiceIdx = 0
+    private var suppressSpinnerEvent = false
+    private var pendingTrackConfirm: CarplayTrack? = null
+    private var voicePopup: AlertDialog? = null
+    private lateinit var btnFact: Button
+    private lateinit var btnTracks: Button
+    private lateinit var btnGeminiKey: Button
+    private lateinit var btnDb: Button
+    private lateinit var btnConfig: Button
+    private lateinit var btnAvatarCtrl: Button
+    private lateinit var btnLab: Button
+    private lateinit var avatarCtrlBar: LinearLayout
+    private lateinit var invaderOverlay: LinearLayout
+    private lateinit var invaderSkullView: MatrixSkullView
+    private lateinit var invaderSpeechText: TextView
+    private lateinit var fallingDialogueView: FallingDialogueView
+    private lateinit var btnToggleTalkPreview: Button
+    private lateinit var btnAsciiDensityDown: Button
+    private lateinit var btnAsciiDensityUp: Button
+    private lateinit var asciiDensityLabel: TextView
+    private lateinit var btnAsciiColor: Button
+    private lateinit var btnAsciiZoom: Button
+    private lateinit var btnSendAvatarToCarplay: Button
+    private lateinit var btnPullAvatarToScanner: Button
+    private lateinit var btnPromptMode: Button
+    private var promptModeEnabled = false
+    private var previewTalking = false
+    private var asciiDensity = 2
+    private var asciiColorIdx = 0
+    private var asciiZoomIdx = 0
+    private val traceableBorders = mutableListOf<TerminalBorderDrawable>()
+    private val periodicTraceRunnable = object : Runnable {
+        override fun run() {
+            replayBorderTraces(durationMs = 950L, stepDelayMs = 45L)
+            mainHandler.postDelayed(this, 28_000L)
+        }
+    }
+    private lateinit var musicVisualizer: MusicVisualizerView
+    private lateinit var musicControlsGroup: LinearLayout
+    private lateinit var cyberHudView: CyberTelemetryHudView
+    private lateinit var telemetryRow: LinearLayout
+    private lateinit var timelineLabel: TextView
+    private lateinit var timelineSeek: SeekBar
+    private var suppressTimelineSeek = false
+    private var userSeekingTimeline = false
+    private lateinit var volumeLabel: TextView
+    private lateinit var volumeSeek: SeekBar
+    private var suppressVolumeSeek = false
+
+    private val requestMicPerm = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) startVoiceRecognition()
+        else Toast.makeText(this, "Permiso de micrófono necesario para comandos de voz", Toast.LENGTH_SHORT).show()
+    }
+
+    private val requestNotifPerm = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    private val usbReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                ACTION_USB_PERMISSION -> {
+                    val device = getUsbDevice(intent)
+                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                    if (granted && device != null) {
+                        LilyScannerService.instance?.startUsb(device)
+                    }
+                }
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> connectFirstUsb()
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> LilyScannerService.instance?.stopObd()
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, true)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+        isDark = prefs.getBoolean("dark_mode", false)
+        muted = prefs.getBoolean("muted", false)
+        fanAlertThreshold = prefs.getInt("fan_alert_threshold", 87).coerceIn(78, 100)
+        fanOffThreshold = (fanAlertThreshold - 7).coerceAtLeast(70)
+        appVersion = runCatching { packageManager.getPackageInfo(packageName, 0).versionName ?: "2.2.0" }
+            .getOrDefault("2.2.0")
+
+        usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
+
+        buildUi()
+        applyTheme()
+        registerUsbReceivers()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestNotifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+
+        val svcIntent = Intent(this, LilyScannerService::class.java)
+        ContextCompat.startForegroundService(this, svcIntent)
+        attachWhenReady()
+    }
+
+    private fun attachWhenReady() {
+        val svc = LilyScannerService.instance
+        if (svc != null) {
+            svc.attachListener(this)
+            connectFirstUsb()
+        } else {
+            mainHandler.postDelayed({ attachWhenReady() }, 100)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        syncOptionsFromPrefs()
+        restoreUiControls()
+        LilyScannerService.instance?.attachListener(this)
+        mainHandler.postDelayed({
+            svc()?.let { runBackgroundLearningIfNeeded(it) }
+        }, 6500L)
+    }
+
+    private fun restoreUiControls() {
+        if (::rootLayout.isInitialized) {
+            rootLayout.animate().cancel()
+            rootLayout.translationX = 0f
+        }
+        if (::invaderOverlay.isInitialized) {
+            invaderOverlay.animate().cancel()
+            invaderOverlay.visibility = View.VISIBLE
+            invaderOverlay.alpha = 1f
+            invaderOverlay.scaleX = 1f
+            invaderOverlay.scaleY = 1f
+        }
+        val cards = listOfNotNull(
+            if (::tempCard.isInitialized) tempCard else null,
+            if (::statsCard.isInitialized) statsCard else null,
+            if (::carplayCard.isInitialized) carplayCard else null,
+            if (::sliderCard.isInitialized) sliderCard else null
+        )
+        cards.forEach { v ->
+            v.animate().cancel()
+            v.visibility = View.VISIBLE
+            v.alpha = 1f
+            v.translationX = 0f
+            v.translationY = 0f
+            v.rotation = 0f
+            v.scaleX = 1f
+            v.scaleY = 1f
+        }
+        if (::invaderSkullView.isInitialized) {
+            invaderSkullView.animate().cancel()
+            invaderSkullView.rotation = 0f
+            invaderSkullView.scaleX = 1f
+            invaderSkullView.scaleY = 1f
+            invaderSkullView.translationX = 0f
+            invaderSkullView.translationY = 0f
+        }
+        if (::btnMic.isInitialized) {
+            btnMic.animate().cancel()
+            btnMic.translationX = 0f
+            btnMic.translationY = 0f
+            btnMic.scaleX = 1f
+            btnMic.scaleY = 1f
+        }
+        listOfNotNull(
+            if (::btnTheme.isInitialized) btnTheme else null,
+            if (::btnMute.isInitialized) btnMute else null,
+            if (::btnConfig.isInitialized) btnConfig else null,
+            if (::btnGeminiKey.isInitialized) btnGeminiKey else null,
+            if (::btnDb.isInitialized) btnDb else null,
+            if (::btnLab.isInitialized) btnLab else null,
+            if (::btnAvatarCtrl.isInitialized) btnAvatarCtrl else null
+        ).forEach { b ->
+            b.animate().cancel()
+            b.scaleX = 1f
+            b.scaleY = 1f
+            b.translationY = 0f
+        }
+    }
+
+    private fun syncOptionsFromPrefs() {
+        val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+        promptModeEnabled = prefs.getBoolean("prompt_mode_enabled", false)
+        if (::btnPromptMode.isInitialized) {
+            btnPromptMode.text = if (promptModeEnabled) "🧠 MODO PROMPT: ON (GEMINI)" else "🧠 MODO PROMPT: OFF"
+            stylePromptModeButton()
+        }
+        muted = prefs.getBoolean("muted", false)
+        if (::btnMute.isInitialized) {
+            btnMute.text = if (muted) "🔇" else "🔊"
+        }
+        fanAlertThreshold = prefs.getInt("fan_alert_threshold", 87).coerceIn(78, 100)
+        fanOffThreshold = (fanAlertThreshold - 7).coerceAtLeast(70)
+        val savedDark = prefs.getBoolean("dark_mode", false)
+        if (savedDark != isDark) {
+            isDark = savedDark
+            applyTheme()
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        LilyScannerService.instance?.attachListener(null)
+    }
+
+    private fun svc(): LilyScannerService? = LilyScannerService.instance
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun buildUi() {
+        rootFrame = FrameLayout(this)
+        coverBgView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            alpha = 0f
+            isClickable = false
+            isFocusable = false
+        }
+        asciiBackdrop = AsciiRainBackdropView(this)
+        scrollView = ScrollView(this).apply { isFillViewport = true }
+        rootLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            layoutTransition = LayoutTransition().apply { setDuration(220) }
+        }
+        scrollView.addView(rootLayout)
+        rootFrame.addView(coverBgView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+        rootFrame.addView(asciiBackdrop)
+        rootFrame.addView(scrollView)
+
+        val avatarFrames = listOf(
+            R.drawable.lily_pose_idle,
+            R.drawable.lily_pose_dance1,
+            R.drawable.lily_pose_dance2,
+            R.drawable.lily_pose_dance3,
+            R.drawable.lily_pose_dance4,
+            R.drawable.lily_pose_talk,
+            R.drawable.lily_idle_1,
+            R.drawable.lily_idle_2,
+            R.drawable.lily_idle_3,
+            R.drawable.lily_idle_4,
+            R.drawable.lily_idle_5
+        )
+        val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+        asciiDensity = prefs.getInt("ascii_density", 2).coerceIn(1, 5)
+        asciiColorIdx = prefs.getInt("ascii_color_idx", 0).coerceIn(0, 4)
+        asciiZoomIdx = prefs.getInt("ascii_zoom_idx", 0).coerceIn(0, 4)
+        val zoomVals = floatArrayOf(0f, 1.0f, 1.45f, 1.85f, 2.25f)
+        val zoomNames = arrayOf("AUTO", "1.0x", "1.4x", "1.8x", "2.2x")
+
+        invaderSkullView = MatrixSkullView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            setCharacterSizePx(dp(3).toFloat().coerceAtLeast(8f))
+            setImageFrames(avatarFrames)
+            setAsciiDensity(asciiDensity)
+            setZoomLevel(zoomVals[asciiZoomIdx])
+            setAnimationRunning(true)
+        }
+        cyberHudView = CyberTelemetryHudView(this).apply {
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        musicVisualizer = MusicVisualizerView(this).apply {
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                dp(150),
+                Gravity.BOTTOM
+            )
+        }
+        invaderSpeechText = TextView(this).apply {
+            text = "Lily en cabina · Esperando..."
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(6), dp(8), dp(4))
+        }
+        btnToggleTalkPreview = makePillButton("🎙 TEST HABLANDO: OFF") {
+            animateTap(it)
+            previewTalking = !previewTalking
+            btnToggleTalkPreview.text = if (previewTalking) "🎙 TEST HABLANDO: ON" else "🎙 TEST HABLANDO: OFF"
+            if (previewTalking) {
+                invaderSkullView.setMusicDance(false, null)
+                invaderSpeechText.text = "> modo presentadora activo (hablando)"
+            } else {
+                invaderSpeechText.text = "Lily en cabina · Esperando..."
+            }
+            invaderSkullView.setTalking(previewTalking)
+            applyTheme()
+        }
+        val asciiCtrlRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, dp(2))
+        }
+        btnAsciiDensityDown = makePillButton("[-]") {
+            animateTap(it)
+            asciiDensity = (asciiDensity - 1).coerceAtLeast(1)
+            savePref { putInt("ascii_density", asciiDensity) }
+            invaderSkullView.setAsciiDensity(asciiDensity)
+            asciiDensityLabel.text = "DENS:$asciiDensity/5"
+        }
+        asciiDensityLabel = TextView(this).apply {
+            text = "DENS:$asciiDensity/5"
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER
+            setPadding(dp(8), 0, dp(8), 0)
+        }
+        btnAsciiDensityUp = makePillButton("[+]") {
+            animateTap(it)
+            asciiDensity = (asciiDensity + 1).coerceAtMost(5)
+            savePref { putInt("ascii_density", asciiDensity) }
+            invaderSkullView.setAsciiDensity(asciiDensity)
+            asciiDensityLabel.text = "DENS:$asciiDensity/5"
+        }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8) }
+        val colorNames = arrayOf("AUTO", "MATRIX", "MAGENTA", "CYAN", "ÁMBAR")
+        btnAsciiColor = makePillButton("CLR:${colorNames[asciiColorIdx]}") {
+            animateTap(it)
+            asciiColorIdx = (asciiColorIdx + 1) % colorNames.size
+            savePref { putInt("ascii_color_idx", asciiColorIdx) }
+            btnAsciiColor.text = "CLR:${colorNames[asciiColorIdx]}"
+            applyAsciiColorPalette()
+        }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6) }
+        btnAsciiZoom = makePillButton("ZOOM:${zoomNames[asciiZoomIdx]}") {
+            animateTap(it)
+            asciiZoomIdx = (asciiZoomIdx + 1) % zoomVals.size
+            savePref { putInt("ascii_zoom_idx", asciiZoomIdx) }
+            btnAsciiZoom.text = "ZOOM:${zoomNames[asciiZoomIdx]}"
+            invaderSkullView.setZoomLevel(zoomVals[asciiZoomIdx])
+        }
+        asciiCtrlRow.addView(btnAsciiDensityDown)
+        asciiCtrlRow.addView(asciiDensityLabel)
+        asciiCtrlRow.addView(btnAsciiDensityUp)
+        asciiCtrlRow.addView(btnAsciiColor)
+        asciiCtrlRow.addView(btnAsciiZoom)
+
+        btnSendAvatarToCarplay = makePillButton("📡 ENVIAR → CARPLAY") {
+            animateTap(it)
+            avatarCtrlDialog?.dismiss()
+            svc()?.moveAvatarToCarplay("Me regreso al CarPlay, ahí nos vemos en el estéreo.")
+        }
+        btnPullAvatarToScanner = makePillButton("📲 TRAER → ESCÁNER") {
+            animateTap(it)
+            avatarCtrlDialog?.dismiss()
+            svc()?.moveAvatarToScanner("¡Ya llegué a tu Galaxy Ultra! Dejé el estéreo solo un rato.")
+        }
+
+        avatarCtrlBar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            btnToggleTalkPreview.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+            btnSendAvatarToCarplay.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8); bottomMargin = dp(6) }
+            btnPullAvatarToScanner.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            addView(btnToggleTalkPreview)
+            addView(asciiCtrlRow)
+            addView(btnSendAvatarToCarplay)
+            addView(btnPullAvatarToScanner)
+        }
+
+        fallingDialogueView = FallingDialogueView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            setDarkMode(isDark)
+        }
+
+        val avatarStage = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+            addView(invaderSkullView)
+            addView(cyberHudView)
+            addView(musicVisualizer)
+            addView(fallingDialogueView)
+        }
+
+        invaderOverlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            visibility = View.VISIBLE
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            ).apply { topMargin = dp(6) }
+            addView(avatarStage)
+            addView(invaderSpeechText)
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(scrollView) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            rootLayout.setPadding(
+                dp(16) + bars.left,
+                dp(14) + bars.top,
+                dp(16) + bars.right,
+                dp(18) + bars.bottom
+            )
+            insets
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleText = TextView(this).apply {
+            text = "$ LILYXM7 // v$appVersion"
+            textSize = 12.5f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        btnAvatarCtrl = makePillButton("🎭") {
+            animateTap(it)
+            showAvatarControlsDialog()
+        }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(4) }
+        btnConfig = makePillButton("⚙") {
+            animateTap(it)
+            showConfigDialog()
+        }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(4) }
+        btnGeminiKey = makePillButton("IA") {
+            animateTap(it)
+            showGeminiKeyDialog()
+        }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(4) }
+        btnDb = makePillButton("BD") {
+            animateTap(it)
+            showSqliteCrudDialog()
+        }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(4) }
+        btnLab = makePillButton("🧪") {
+            animateTap(it)
+            showBotLabDialog()
+        }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(4) }
+        btnTheme = makePillButton("☾") {
+            animateTap(it)
+            setAppTheme(!isDark, announce = false)
+        }
+        btnMute = makePillButton(if (muted) "🔇" else "🔊") {
+            animateTap(it)
+            muted = !muted
+            savePref { putBoolean("muted", muted) }
+            btnMute.text = if (muted) "🔇" else "🔊"
+        }.apply { (layoutParams as LinearLayout.LayoutParams).marginStart = dp(4) }
+        header.addView(titleText)
+        header.addView(btnAvatarCtrl)
+        header.addView(btnConfig)
+        header.addView(btnGeminiKey)
+        header.addView(btnDb)
+        header.addView(btnLab)
+        header.addView(btnTheme)
+        header.addView(btnMute)
+        rootLayout.addView(header)
+
+        statusPill = TextView(this).apply {
+            text = "● CONECTA EL VLINKER FS POR OTG"
+            textSize = 12f
+            letterSpacing = 0.04f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        rootLayout.addView(statusPill)
+
+        telemetryRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        }
+        tempCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                1.15f
+            ).apply { marginEnd = dp(4) }
+        }
+        zoneText = TextView(this).apply {
+            text = "SIN SEÑAL"
+            textSize = 9.5f
+            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+            maxLines = 1
+        }
+        tempText = TextView(this).apply {
+            text = "-- °C"
+            textSize = 22f
+            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+        }
+        tempCard.addView(tempText)
+        tempCard.addView(zoneText)
+
+        statsCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                2.2f
+            )
+        }
+        rpmText = makeStatCol("RPM\n--")
+        speedText = makeStatCol("VEL\n--")
+        voltText = makeStatCol("VOLT\n--")
+        statsCard.addView(rpmText)
+        statsCard.addView(speedText)
+        statsCard.addView(voltText)
+        telemetryRow.addView(tempCard)
+        telemetryRow.addView(statsCard)
+        rootLayout.addView(telemetryRow)
+        rootLayout.addView(invaderOverlay)
+
+        carplayCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        carplayStatusText = TextView(this).apply {
+            text = "● CARPLAY: ESPERANDO CONEXIÓN (8790)"
+            textSize = 11.5f
+            setTypeface(null, Typeface.BOLD)
+        }
+        nowPlayingText = TextView(this).apply {
+            text = "Sin pista reproduciendo"
+            textSize = 13f
+            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+            setPadding(0, dp(4), 0, dp(10))
+        }
+        val mediaRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(6))
+        }
+        btnPrev = makeActionButton("⏮") {
+            animateTap(it)
+            svc()?.carplayServer?.sendCommand("PREV")
+        }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6) }
+        btnTogglePlay = makeActionButton("⏯") {
+            animateTap(it)
+            svc()?.carplayServer?.sendCommand("TOGGLE")
+        }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6) }
+        btnNext = makeActionButton("⏭") {
+            animateTap(it)
+            svc()?.carplayServer?.sendCommand("NEXT")
+        }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6) }
+        btnTracks = makeActionButton("📃 ROLAS") {
+            animateTap(it)
+            showTracksCatalogDialog()
+        }.apply { (layoutParams as LinearLayout.LayoutParams).apply { weight = 1.2f; marginEnd = dp(6) } }
+        btnFact = makeActionButton("🎵 DATO") {
+            animateTap(it)
+            fetchAndSpeakTrackFact()
+        }
+        mediaRow.addView(btnPrev)
+        mediaRow.addView(btnTogglePlay)
+        mediaRow.addView(btnNext)
+        mediaRow.addView(btnTracks)
+        mediaRow.addView(btnFact)
+
+        btnMic = makeActionButton("🎙 HABLAR") {
+            animateTap(it)
+            onHablarClicked()
+        }.apply {
+            textSize = 15f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(54)
+            ).apply { topMargin = dp(8) }
+        }
+
+        nowPlayingText.setOnClickListener { showTracksCatalogDialog() }
+        carplayCard.addView(carplayStatusText)
+
+        musicControlsGroup = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        musicControlsGroup.addView(nowPlayingText)
+        musicControlsGroup.addView(mediaRow)
+
+        // Línea de tiempo de la rola
+        val timeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        timelineLabel = TextView(this).apply {
+            text = "00:00 / 00:00"
+            textSize = 10.5f
+            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+            minWidth = dp(84)
+        }
+        timelineSeek = SeekBar(this).apply {
+            max = 100
+            progress = 0
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        val dur = svc()?.currentDurMs ?: 0
+                        timelineLabel.text = "${fmtMs(p)} / ${fmtMs(dur)}"
+                    }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) { userSeekingTimeline = true }
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    userSeekingTimeline = false
+                    val ms = sb?.progress ?: return
+                    if (!suppressTimelineSeek) {
+                        svc()?.carplayServer?.sendCommand("SEEK:$ms")
+                    }
+                }
+            })
+        }
+        timeRow.addView(timelineLabel)
+        timeRow.addView(timelineSeek)
+        musicControlsGroup.addView(timeRow)
+
+        val volRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        volumeLabel = TextView(this).apply {
+            text = "VOL 80%"
+            textSize = 11f
+            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+            minWidth = dp(62)
+        }
+        volumeSeek = SeekBar(this).apply {
+            max = 100
+            progress = 80
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (fromUser) volumeLabel.text = "VOL $p%"
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    val v = sb?.progress ?: return
+                    if (!suppressVolumeSeek) {
+                        svc()?.carplayServer?.sendCommand("VOL:$v")
+                    }
+                }
+            })
+        }
+        volRow.addView(volumeLabel)
+        volRow.addView(volumeSeek)
+        musicControlsGroup.addView(volRow)
+        carplayCard.addView(musicControlsGroup)
+        promptModeEnabled = prefs.getBoolean("prompt_mode_enabled", false)
+        btnPromptMode = makePillButton(
+            if (promptModeEnabled) "🧠 MODO PROMPT: ON (GEMINI)" else "🧠 MODO PROMPT: OFF"
+        ) {
+            animateTap(it)
+            promptModeEnabled = !promptModeEnabled
+            savePref { putBoolean("prompt_mode_enabled", promptModeEnabled) }
+            btnPromptMode.text = if (promptModeEnabled) "🧠 MODO PROMPT: ON (GEMINI)" else "🧠 MODO PROMPT: OFF"
+            stylePromptModeButton()
+            if (promptModeEnabled && getSharedPreferences("lilyxm7", Context.MODE_PRIVATE).getString("gemini_api_key", "")?.trim().isNullOrEmpty()) {
+                Toast.makeText(this, "Falta el token de Gemini en el botón IA", Toast.LENGTH_SHORT).show()
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        }
+
+        (carplayCard.layoutParams as LinearLayout.LayoutParams).topMargin = dp(4)
+        invaderOverlay.addView(carplayCard)
+        invaderOverlay.addView(btnPromptMode)
+        invaderOverlay.addView(btnMic)
+
+        sliderCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        thresholdText = TextView(this).apply {
+            text = "Aviso voz ventilador: $fanAlertThreshold °C  ·  Apagar ≤ $fanOffThreshold °C"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(8))
+        }
+        val seek = SeekBar(this).apply {
+            max = 22
+            progress = fanAlertThreshold - 78
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    fanAlertThreshold = 78 + p
+                    fanOffThreshold = (fanAlertThreshold - 7).coerceAtLeast(70)
+                    thresholdText.text =
+                        "Aviso voz ventilador: $fanAlertThreshold °C  ·  Apagar ≤ $fanOffThreshold °C"
+                    if (fromUser) savePref { putInt("fan_alert_threshold", fanAlertThreshold) }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        val voiceLabel = TextView(this).apply {
+            text = "Locutora de cabina (guardado automático):"
+            textSize = 11f
+            setPadding(0, dp(10), 0, dp(4))
+        }
+        voiceSpinner = Spinner(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                    if (suppressSpinnerEvent) return
+                    val current = svc()?.currentVoiceIdx ?: -1
+                    if (pos != current) {
+                        svc()?.selectVoice(pos, announce = true)
+                    }
+                }
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
+            }
+        }
+        sliderCard.addView(thresholdText)
+        sliderCard.addView(seek)
+        sliderCard.addView(voiceLabel)
+        sliderCard.addView(voiceSpinner)
+
+        configPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        configPanel.addView(sliderCard)
+
+        val btnRow1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        btnConnect = makeActionButton("CONECTAR OTG") {
+            animateTap(it)
+            connectFirstUsb()
+        }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8) }
+        btnDisconnect = makeActionButton("DESCONECTAR") {
+            animateTap(it)
+            svc()?.stopObd()
+        }
+        btnRow1.addView(btnConnect)
+        btnRow1.addView(btnDisconnect)
+        configPanel.addView(btnRow1)
+
+        val btnRow2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        btnSim = makeActionButton("SIM VITARA") {
+            animateTap(it)
+            svc()?.startSimulator()
+        }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8) }
+        btnTestVoice = makeActionButton("PROBAR VOZ") {
+            animateTap(it)
+            svc()?.speak("$fanAlertThreshold grados en el motor. Deberías encender el ventilador.")
+        }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8) }
+        btnStopBg = makeActionButton("APAGAR 2º PLANO") {
+            animateTap(it)
+            svc()?.stopAllAndExit()
+            finish()
+        }
+        btnRow2.addView(btnSim)
+        btnRow2.addView(btnTestVoice)
+        btnRow2.addView(btnStopBg)
+        configPanel.addView(btnRow2)
+
+        logCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        val logHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(8))
+        }
+        logTitleText = TextView(this).apply {
+            text = "◆ LOGS DEL SISTEMA"
+            textSize = 11f
+            letterSpacing = 0.08f
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        btnCopyLogs = makePillButton("📋 COPIAR") {
+            animateTap(it)
+            copyLogsToClipboard()
+        }
+        val btnSaveLogs = makePillButton("💾 GUARDAR") {
+            animateTap(it)
+            val file = svc()?.exportLogsFile()
+            if (file != null) {
+                Toast.makeText(this, "Logs guardados: ${file.absolutePath}", Toast.LENGTH_LONG).show()
+            }
+        }
+        val logsOnInit = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE).getBoolean("logs_enabled", true)
+        lateinit var btnToggleLogs: Button
+        btnToggleLogs = makePillButton(if (logsOnInit) "🔕 LOGS: ON" else "🔔 LOGS: OFF") {
+            animateTap(it)
+            val next = !(svc()?.logsEnabled ?: true)
+            svc()?.setLogsEnabled(next)
+            btnToggleLogs.text = if (next) "🔕 LOGS: ON" else "🔔 LOGS: OFF"
+        }
+        val btnClearLogs = makePillButton("🗑") {
+            animateTap(it)
+            svc()?.clearLogs()
+        }
+        val logActionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(8))
+            addView(btnCopyLogs, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+            addView(btnSaveLogs, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+            addView(btnToggleLogs, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.1f).apply { marginEnd = dp(4) })
+            addView(btnClearLogs, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+        logHeader.addView(logTitleText)
+        logCard.addView(logHeader)
+        logCard.addView(logActionsRow)
+
+        logText = TextView(this).apply {
+            text = "Logs listos.\n"
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setLineSpacing(dp(2).toFloat(), 1f)
+        }
+        logCard.addView(logText)
+        configPanel.addView(logCard)
+
+        applyMonospaceTree(rootLayout)
+        applyMonospaceTree(configPanel)
+        applyMonospaceTree(avatarCtrlBar)
+        setContentView(rootFrame)
+        animateTerminalBoot()
+    }
+
+    private var avatarCtrlDialog: AlertDialog? = null
+
+    private fun showAvatarControlsDialog() {
+        (avatarCtrlBar.parent as? android.view.ViewGroup)?.removeView(avatarCtrlBar)
+        avatarCtrlBar.setBackgroundColor(Color.parseColor(if (isDark) "#0D0A1A" else "#F2EFFA"))
+        avatarCtrlDialog = AlertDialog.Builder(this)
+            .setTitle("🎭 Controles del Avatar ASCII")
+            .setView(avatarCtrlBar)
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
+    private fun showConfigDialog() {
+        (configPanel.parent as? android.view.ViewGroup)?.removeView(configPanel)
+        configPanel.setBackgroundColor(Color.parseColor(if (isDark) "#0D0A1A" else "#F2EFFA"))
+        val scroll = ScrollView(this).apply { addView(configPanel) }
+        AlertDialog.Builder(this)
+            .setTitle("⚙ Configuración OBD / Voz / Logs")
+            .setView(scroll)
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
+    private fun applyMonospaceTree(view: View) {
+        when (view) {
+            is TextView -> view.typeface = Typeface.MONOSPACE
+            is android.view.ViewGroup -> {
+                for (i in 0 until view.childCount) applyMonospaceTree(view.getChildAt(i))
+            }
+        }
+    }
+
+    private fun typewriteTo(tv: TextView, full: String) {
+        var i = 1
+        val step = (full.length / 18).coerceAtLeast(1)
+        val r = object : Runnable {
+            override fun run() {
+                if (i <= full.length) {
+                    tv.text = full.substring(0, i) + if (i < full.length) "▌" else ""
+                    i += step
+                    mainHandler.postDelayed(this, 18L)
+                } else {
+                    tv.text = full
+                }
+            }
+        }
+        mainHandler.post(r)
+    }
+
+    private fun animateTerminalBoot() {
+        val views = listOf(statusPill, tempCard, statsCard, invaderOverlay)
+        views.forEachIndexed { idx, v ->
+            v.alpha = 0f
+            v.scaleY = 0.90f
+            v.animate()
+                .alpha(1f)
+                .scaleY(1f)
+                .setStartDelay(idx * 85L)
+                .setDuration(240L)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        }
+        typewriteTo(titleText, "$ LILYXM7 // v$appVersion")
+        typewriteTo(statusPill, "> init obd2_vitara --carplay=8790 [READY]")
+        replayBorderTraces(durationMs = 1550L, stepDelayMs = 85L)
+        mainHandler.removeCallbacks(periodicTraceRunnable)
+        mainHandler.postDelayed(periodicTraceRunnable, 28_000L)
+    }
+
+    private fun replayBorderTraces(durationMs: Long, stepDelayMs: Long) {
+        traceableBorders.forEachIndexed { idx, d ->
+            d.playTrace(durationMs = durationMs, startDelayMs = idx * stepDelayMs)
+        }
+    }
+
+    override fun onTelemetryChanged(tel: VitaraTelemetry) {
+        statusPill.text = "● ${tel.statusText}"
+        rpmText.text = "RPM\n${tel.rpm ?: "--"}"
+        speedText.text = "VEL\n${tel.speedKmh ?: "--"} km/h"
+        voltText.text = "BATERÍA\n${tel.batteryV ?: "--"} V"
+
+        val c = tel.coolantC
+        if (c == null) {
+            tempText.text = "-- °C"
+            zoneText.text = "SIN SEÑAL"
+            animateTempColor(Color.parseColor("#8A82B0"))
+        } else {
+            if (lastTempValue != c) {
+                lastTempValue = c
+                tempText.text = "$c °C"
+                tempText.animate().scaleX(1.03f).scaleY(1.03f).setDuration(90).withEndAction {
+                    tempText.animate().scaleX(1f).scaleY(1f).setDuration(140).start()
+                }.start()
+            }
+            val (zone, hex) = when {
+                c <= 59 -> "MOTOR FRÍO" to (if (isDark) "#2DE2E6" else "#0097A7")
+                c <= 79 -> "CALENTANDO" to "#C98A00"
+                c < fanAlertThreshold -> "ÓPTIMO" to (if (isDark) "#39E5B6" else "#0A9C6D")
+                c < 105 -> "PRENDER VENTILADOR" to "#E01E63"
+                else -> "PELIGRO SOBRECALENTAMIENTO" to "#FF2A6D"
+            }
+            zoneText.text = zone
+            animateTempColor(Color.parseColor(hex))
+        }
+        if (::cyberHudView.isInitialized) {
+            cyberHudView.setTelemetry(tel, fanAlertThreshold)
+        }
+    }
+
+    private var carplayLinked = false
+    private var carplayPlaying = false
+
+    private fun syncVisualizerState() {
+        if (::musicControlsGroup.isInitialized) {
+            musicControlsGroup.visibility = if (carplayLinked) View.VISIBLE else View.GONE
+        }
+        if (!::musicVisualizer.isInitialized) return
+        val active = carplayLinked && carplayPlaying
+        musicVisualizer.setLinkedAndPlaying(carplayLinked, carplayPlaying)
+        musicVisualizer.visibility = if (active) View.VISIBLE else View.GONE
+    }
+
+    override fun onCarplayPhaseChanged(phase: LinkPhase, label: String) {
+        carplayStatusText.text = label
+        carplayLinked = (phase == LinkPhase.CONNECTED)
+        if (!carplayLinked) carplayPlaying = false
+        syncVisualizerState()
+    }
+
+    override fun onCarplayTrackState(playing: Boolean, vol: Int, title: String) {
+        nowPlayingText.text = if (playing) "▶ $title" else "⏸ $title"
+        btnTogglePlay.text = if (playing) "⏸" else "▶"
+        asciiBackdrop.setMusicState(playing, title)
+        if (::invaderOverlay.isInitialized && invaderOverlay.visibility == View.VISIBLE) {
+            val genre = svc()?.availableTracks?.firstOrNull { it.title.equals(title, ignoreCase = true) }?.genre
+            invaderSkullView.setAllowedDances(svc()?.voiceDb?.allowedDanceClipsForGenre(genre))
+            invaderSkullView.setMusicDance(playing, genre)
+        }
+        carplayPlaying = playing
+        syncVisualizerState()
+        if (::volumeSeek.isInitialized) {
+            suppressVolumeSeek = true
+            volumeSeek.progress = vol.coerceIn(0, 100)
+            volumeLabel.text = "VOL $vol%"
+            suppressVolumeSeek = false
+        }
+    }
+
+    override fun onCarplayPosition(posMs: Int, durMs: Int) {
+        if (!::timelineSeek.isInitialized || userSeekingTimeline) return
+        suppressTimelineSeek = true
+        timelineSeek.max = durMs.coerceAtLeast(1)
+        timelineSeek.progress = posMs.coerceIn(0, timelineSeek.max)
+        timelineLabel.text = "${fmtMs(posMs)} / ${fmtMs(durMs)}"
+        suppressTimelineSeek = false
+    }
+
+    override fun onCarplayCover(bmp: Bitmap?) {
+        if (::asciiBackdrop.isInitialized && (svc()?.currentCoverGallery?.isEmpty() != false)) {
+            asciiBackdrop.setAlbumCover(bmp)
+        }
+        if (::coverBgView.isInitialized) {
+            coverBgView.alpha = 0f
+        }
+    }
+
+    override fun onCarplayCoverGallery(bitmaps: List<Bitmap>) {
+        if (::asciiBackdrop.isInitialized) {
+            asciiBackdrop.setAlbumGallery(bitmaps)
+        }
+    }
+
+    override fun onAvatarLocationChanged(onScanner: Boolean, reasonPhrase: String?) {
+        if (!::invaderSkullView.isInitialized) return
+        if (!onScanner) {
+            if (invaderSkullView.visibility == View.VISIBLE) {
+                if (!reasonPhrase.isNullOrBlank()) invaderSpeechText.text = "> $reasonPhrase"
+                invaderSkullView.playDematerialize {
+                    invaderSkullView.visibility = View.GONE
+                    invaderSpeechText.visibility = View.GONE
+                    if (::telemetryRow.isInitialized) telemetryRow.visibility = View.GONE
+                    if (::cyberHudView.isInitialized) {
+                        cyberHudView.alpha = 0f
+                        cyberHudView.visibility = View.VISIBLE
+                        cyberHudView.animate().alpha(1f).setDuration(260L).start()
+                    }
+                }
+            } else {
+                if (::telemetryRow.isInitialized) telemetryRow.visibility = View.GONE
+                if (::cyberHudView.isInitialized) cyberHudView.visibility = View.VISIBLE
+            }
+        } else {
+            val wasHidden = invaderSkullView.visibility != View.VISIBLE ||
+                (invaderOverlay.visibility != View.VISIBLE)
+            if (::cyberHudView.isInitialized) {
+                cyberHudView.animate().cancel()
+                cyberHudView.visibility = View.GONE
+            }
+            if (::telemetryRow.isInitialized) telemetryRow.visibility = View.VISIBLE
+            invaderOverlay.visibility = View.VISIBLE
+            invaderOverlay.alpha = 1f
+            invaderOverlay.scaleX = 1f
+            invaderOverlay.scaleY = 1f
+            invaderSkullView.visibility = View.VISIBLE
+            invaderSkullView.alpha = 1f
+            invaderSkullView.setAnimationRunning(true)
+            invaderSpeechText.visibility = View.VISIBLE
+            if (!reasonPhrase.isNullOrBlank()) invaderSpeechText.text = "> $reasonPhrase"
+            if (wasHidden) {
+                invaderSkullView.replayMaterialize()
+            }
+        }
+    }
+
+    private fun applyCoverTint() {
+        if (::coverBgView.isInitialized) coverBgView.alpha = 0f
+    }
+
+    private fun fmtMs(ms: Int): String {
+        val totalSec = (ms / 1000).coerceAtLeast(0)
+        return String.format(Locale.US, "%02d:%02d", totalSec / 60, totalSec % 60)
+    }
+
+    override fun onVoicesLoaded(voices: List<Voice>, selectedIdx: Int) {
+        spanishVoices = voices
+        currentVoiceIdx = selectedIdx
+        populateVoiceSpinner()
+    }
+
+    override fun onLogsChanged(logsText: String) {
+        logText.text = logsText
+    }
+
+    override fun onCarplayFft(bands: IntArray) {
+        if (::musicVisualizer.isInitialized && carplayLinked && carplayPlaying) {
+            musicVisualizer.setFrequencies(bands)
+        }
+        if (::invaderSkullView.isInitialized && carplayLinked && carplayPlaying && bands.isNotEmpty()) {
+            val avgEnergy = (bands.average().toFloat() / 99f).coerceIn(0f, 1f)
+            invaderSkullView.updateAudioEnergy(avgEnergy)
+        }
+    }
+
+    override fun onSpeechStateChanged(speaking: Boolean) {
+        if (::invaderSkullView.isInitialized && !previewTalking) {
+            invaderSkullView.setTalking(speaking)
+        }
+    }
+
+    override fun onMischiefTriggered(action: MischiefAction) {
+        when (action.effect) {
+            MischiefEffect.INVADE_SCANNER -> {
+                val service = svc()
+                val title = service?.currentSongTitle.orEmpty()
+                val genre = service?.availableTracks?.firstOrNull { it.title.equals(title, ignoreCase = true) }?.genre
+                invaderSpeechText.text = "> ${action.speech}"
+                invaderSpeechText.visibility = View.VISIBLE
+                invaderOverlay.visibility = View.VISIBLE
+                invaderOverlay.alpha = 1f
+                invaderOverlay.scaleX = 1f
+                invaderOverlay.scaleY = 1f
+                invaderSkullView.visibility = View.VISIBLE
+                invaderSkullView.replayMaterialize()
+                invaderSkullView.setMusicDance(service?.isSongPlaying == true || true, genre)
+            }
+            MischiefEffect.GRAVITY_DROP -> {
+                val cards = listOf(tempCard, statsCard, carplayCard, sliderCard)
+                cards.forEachIndexed { idx, v ->
+                    val dropY = dp(120 + idx * 35).toFloat()
+                    val rot = if (idx % 2 == 0) 6f else -6f
+                    v.animate().translationY(dropY).rotation(rot).setDuration(600L).start()
+                }
+                mainHandler.postDelayed({
+                    cards.forEach { v ->
+                        v.animate().translationY(0f).rotation(0f).setDuration(700L).start()
+                    }
+                }, 4_500L)
+            }
+            MischiefEffect.VANISH_WIDGET -> {
+                val target = if (statsCard.alpha > 0.5f) statsCard else carplayCard
+                target.animate().alpha(0f).setDuration(400L).start()
+                mainHandler.postDelayed({
+                    target.animate().alpha(1f).setDuration(500L).start()
+                }, 5_200L)
+            }
+            MischiefEffect.GLITCH_SHAKE -> {
+                val offsets = floatArrayOf(-28f, 26f, -20f, 18f, -12f, 8f, 0f)
+                offsets.forEachIndexed { idx, x ->
+                    mainHandler.postDelayed({
+                        rootLayout.animate().translationX(x).setDuration(85L).start()
+                    }, idx * 90L)
+                }
+            }
+            MischiefEffect.BARREL_ROLL -> {
+                carplayCard.animate().rotation(360f).setDuration(900L).withEndAction {
+                    carplayCard.rotation = 0f
+                }.start()
+            }
+            MischiefEffect.THEME_FLASH -> {
+                val orig = isDark
+                setAppTheme(!orig, announce = false)
+                mainHandler.postDelayed({
+                    setAppTheme(orig, announce = false)
+                }, 3_000L)
+            }
+            MischiefEffect.MATRIX_SURGE -> {
+                val origAlpha = asciiBackdrop.alpha
+                asciiBackdrop.animate().alpha(0.95f).setDuration(400L).start()
+                mainHandler.postDelayed({
+                    asciiBackdrop.animate().alpha(origAlpha).setDuration(600L).start()
+                }, 4_200L)
+            }
+            MischiefEffect.NONE, MischiefEffect.PAUSE_PRANK, MischiefEffect.DUCK_PRANK -> {
+                Toast.makeText(this, "🤖 ${action.title}", Toast.LENGTH_SHORT).show()
+            }
+            MischiefEffect.CARPLAY_GLITCH, MischiefEffect.CARPLAY_PULSE, MischiefEffect.CARPLAY_COLOR_FLASH,
+            MischiefEffect.CARPLAY_ROLL, MischiefEffect.CARPLAY_GRAVITY, MischiefEffect.CARPLAY_TINY,
+            MischiefEffect.CARPLAY_UPSIDE_DOWN, MischiefEffect.CARPLAY_MIRROR, MischiefEffect.CARPLAY_BOUNCE,
+            MischiefEffect.CARPLAY_GHOST, MischiefEffect.CARPLAY_TILT, MischiefEffect.CARPLAY_SPIN_AVATAR -> {
+                val linked = svc()?.carplayServer?.isConnected == true
+                val msg = if (linked) "🎛 CarPlay: ${action.title}" else "⚠️ CarPlay no está enlazado (${action.title})"
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            }
+            MischiefEffect.VIBRATE_PHONE -> {
+                triggerPhoneVibratePattern()
+                Toast.makeText(this, "📳 ${action.title}", Toast.LENGTH_SHORT).show()
+            }
+            MischiefEffect.TINY_ICONS -> {
+                val btns = listOf(btnAvatarCtrl, btnConfig, btnGeminiKey, btnDb, btnLab, btnTheme, btnMute)
+                btns.forEach { it.animate().scaleX(0.55f).scaleY(0.55f).setDuration(300L).start() }
+                mainHandler.postDelayed({
+                    btns.forEach { it.animate().scaleX(1f).scaleY(1f).setDuration(400L).start() }
+                }, 4_800L)
+            }
+            MischiefEffect.TINY_TEXT -> {
+                listOf(tempCard, statsCard).forEach {
+                    it.animate().scaleX(0.76f).scaleY(0.76f).setDuration(350L).start()
+                }
+                mainHandler.postDelayed({
+                    listOf(tempCard, statsCard).forEach { it.animate().scaleX(1f).scaleY(1f).setDuration(400L).start() }
+                }, 4_800L)
+            }
+            MischiefEffect.GIANT_TEXT -> {
+                tempText.animate().scaleX(1.38f).scaleY(1.38f).setDuration(300L).start()
+                mainHandler.postDelayed({
+                    tempText.animate().scaleX(1f).scaleY(1f).setDuration(400L).start()
+                }, 4_200L)
+            }
+            MischiefEffect.UPSIDE_DOWN_UI -> {
+                val cards = listOf(tempCard, statsCard, carplayCard)
+                cards.forEach { it.animate().rotation(180f).setDuration(550L).start() }
+                mainHandler.postDelayed({
+                    cards.forEach { it.animate().rotation(0f).setDuration(550L).start() }
+                }, 4_500L)
+            }
+            MischiefEffect.TILT_DRUNK -> {
+                val angles = floatArrayOf(-10f, 10f, -8f, 8f, -5f, 0f)
+                angles.forEachIndexed { i, deg ->
+                    mainHandler.postDelayed({
+                        rootLayout.animate().rotation(deg).setDuration(520L).start()
+                    }, i * 550L)
+                }
+            }
+            MischiefEffect.RGB_STROBE -> {
+                val colors = listOf("#FF2A6D", "#00F0FF", "#39FF14", "#FFB000", "#B537F2")
+                colors.forEachIndexed { idx, hex ->
+                    mainHandler.postDelayed({
+                        statusPill.setTextColor(Color.parseColor(hex))
+                        tempCard.alpha = if (idx % 2 == 0) 0.78f else 1f
+                    }, idx * 550L)
+                }
+                mainHandler.postDelayed({
+                    tempCard.alpha = 1f
+                    applyTheme()
+                }, 3_100L)
+            }
+            MischiefEffect.HEARTBEAT_UI -> {
+                val beats = listOf(1.06f, 0.96f, 1.08f, 1f, 1.06f, 1f)
+                beats.forEachIndexed { i, sc ->
+                    mainHandler.postDelayed({
+                        rootLayout.animate().scaleX(sc).scaleY(sc).setDuration(190L).start()
+                    }, i * 220L)
+                }
+            }
+            MischiefEffect.BUTTON_WAVE -> {
+                val btns = listOf(btnAvatarCtrl, btnConfig, btnGeminiKey, btnDb, btnLab, btnTheme, btnMute)
+                btns.forEachIndexed { idx, b ->
+                    mainHandler.postDelayed({
+                        b.animate().translationY(-dp(12).toFloat()).setDuration(180L).withEndAction {
+                            b.animate().translationY(0f).setDuration(220L).start()
+                        }.start()
+                    }, idx * 90L)
+                }
+            }
+            MischiefEffect.SWAP_CARDS -> {
+                val dy = dp(82).toFloat()
+                tempCard.animate().translationY(dy).setDuration(420L).start()
+                statsCard.animate().translationY(-dy).setDuration(420L).start()
+                mainHandler.postDelayed({
+                    tempCard.animate().translationY(0f).setDuration(450L).start()
+                    statsCard.animate().translationY(0f).setDuration(450L).start()
+                }, 4_500L)
+            }
+            MischiefEffect.SLIDE_LEFT_PEEK -> {
+                val dx = -dp(75).toFloat()
+                listOf(tempCard, statsCard, carplayCard).forEach {
+                    it.animate().translationX(dx).setDuration(380L).start()
+                }
+                mainHandler.postDelayed({
+                    listOf(tempCard, statsCard, carplayCard).forEach { it.animate().translationX(0f).setDuration(420L).start() }
+                }, 4_000L)
+            }
+            MischiefEffect.SLIDE_RIGHT_PEEK -> {
+                val dx = dp(75).toFloat()
+                listOf(tempCard, statsCard, carplayCard).forEach {
+                    it.animate().translationX(dx).setDuration(380L).start()
+                }
+                mainHandler.postDelayed({
+                    listOf(tempCard, statsCard, carplayCard).forEach { it.animate().translationX(0f).setDuration(420L).start() }
+                }, 4_000L)
+            }
+            MischiefEffect.GHOST_BLINK -> {
+                val alphas = floatArrayOf(0.25f, 1f, 0.25f, 1f, 0.3f, 1f)
+                alphas.forEachIndexed { idx, a ->
+                    mainHandler.postDelayed({
+                        tempCard.animate().alpha(a).setDuration(260L).start()
+                        statsCard.animate().alpha(a).setDuration(260L).start()
+                    }, idx * 320L)
+                }
+            }
+            MischiefEffect.FAKE_OVERHEAT -> {
+                val prev = tempText.text
+                tempText.text = "999 °C 🔥"
+                mainHandler.postDelayed({ tempText.text = prev }, 4_000L)
+            }
+            MischiefEffect.FAKE_WARP_SPEED -> {
+                val prevSpd = speedText.text
+                val prevRpm = rpmText.text
+                speedText.text = "888 km/h"
+                rpmText.text = "9999"
+                mainHandler.postDelayed({
+                    speedText.text = prevSpd
+                    rpmText.text = prevRpm
+                }, 4_000L)
+            }
+            MischiefEffect.FAKE_BATTERY_LOW -> {
+                val prevBat = voltText.text
+                voltText.text = "0.1 V ⚡"
+                mainHandler.postDelayed({ voltText.text = prevBat }, 4_000L)
+            }
+            MischiefEffect.FAKE_HACK_STATUS -> {
+                val prev = statusPill.text
+                statusPill.text = "> root@alice: HACKING_VITARA_ECU... [99%]"
+                mainHandler.postDelayed({ statusPill.text = prev }, 4_800L)
+            }
+            MischiefEffect.TERMINAL_FLOOD -> {
+                if (::fallingDialogueView.isInitialized) {
+                    fallingDialogueView.setDarkMode(isDark)
+                    fallingDialogueView.showDialogue(
+                        "alice_hack",
+                        "sudo rm -rf /aburrido --force\nInyectando turbo imaginario +500HP...\nListo, ya puedes acelerar!"
+                    )
+                }
+            }
+            MischiefEffect.MORSE_VIBRATE -> {
+                triggerPhoneVibratePattern(longArrayOf(0L, 90L, 70L, 90L, 70L, 90L, 160L, 260L, 90L, 260L, 90L, 260L, 160L, 90L, 70L, 90L, 70L, 90L))
+            }
+            MischiefEffect.TRIPLE_BUZZ -> {
+                triggerPhoneVibratePattern(longArrayOf(0L, 110L, 120L, 110L, 120L, 110L))
+                btnLab.animate().scaleX(1.25f).scaleY(1.25f).setDuration(220L).withEndAction {
+                    btnLab.animate().scaleX(1f).scaleY(1f).setDuration(250L).start()
+                }.start()
+            }
+            MischiefEffect.AVATAR_SPIN -> {
+                invaderSkullView.animate().rotation(720f).setDuration(1100L).withEndAction {
+                    invaderSkullView.rotation = 0f
+                }.start()
+            }
+            MischiefEffect.AVATAR_TINY -> {
+                invaderSkullView.animate().scaleX(0.38f).scaleY(0.38f).setDuration(350L).start()
+                mainHandler.postDelayed({
+                    invaderSkullView.animate().scaleX(1f).scaleY(1f).setDuration(400L).start()
+                }, 4_500L)
+            }
+            MischiefEffect.AVATAR_GIANT -> {
+                invaderSkullView.animate().scaleX(1.55f).scaleY(1.55f).setDuration(350L).start()
+                mainHandler.postDelayed({
+                    invaderSkullView.animate().scaleX(1f).scaleY(1f).setDuration(400L).start()
+                }, 4_200L)
+            }
+            MischiefEffect.AVATAR_MIRROR -> {
+                invaderSkullView.animate().scaleX(-1f).setDuration(300L).start()
+                mainHandler.postDelayed({
+                    invaderSkullView.animate().scaleX(1f).setDuration(300L).start()
+                }, 4_800L)
+            }
+            MischiefEffect.AVATAR_BOUNCE -> {
+                val ys = floatArrayOf(-38f, 16f, -28f, 10f, -16f, 0f)
+                ys.forEachIndexed { idx, y ->
+                    mainHandler.postDelayed({
+                        invaderSkullView.animate().translationY(dp(y.toInt()).toFloat()).setDuration(190L).start()
+                    }, idx * 210L)
+                }
+            }
+            MischiefEffect.MIC_RUNAWAY -> {
+                val xs = floatArrayOf(-55f, 55f, -45f, 45f, 0f)
+                xs.forEachIndexed { idx, x ->
+                    mainHandler.postDelayed({
+                        btnMic.animate().translationX(dp(x.toInt()).toFloat()).setDuration(240L).start()
+                    }, idx * 280L)
+                }
+            }
+            MischiefEffect.PIXEL_SQUASH -> {
+                rootLayout.animate().scaleX(1.12f).scaleY(0.58f).setDuration(320L).start()
+                mainHandler.postDelayed({
+                    rootLayout.animate().scaleX(1f).scaleY(1f).setDuration(400L).start()
+                }, 3_800L)
+            }
+            MischiefEffect.CARPLAY_CARD_HIDE -> {
+                carplayCard.animate().alpha(0.08f).setDuration(320L).start()
+                mainHandler.postDelayed({
+                    carplayCard.animate().alpha(1f).setDuration(420L).start()
+                }, 3_800L)
+            }
+        }
+    }
+
+    private fun triggerPhoneVibratePattern(
+        pattern: LongArray = longArrayOf(0L, 180L, 80L, 260L, 80L, 180L, 110L, 340L)
+    ) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as android.os.VibratorManager
+                vm.defaultVibrator.vibrate(android.os.VibrationEffect.createWaveform(pattern, -1))
+            } else {
+                @Suppress("DEPRECATION")
+                val v = getSystemService(Context.VIBRATOR_SERVICE) as android.os.Vibrator
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    v.vibrate(android.os.VibrationEffect.createWaveform(pattern, -1))
+                } else {
+                    @Suppress("DEPRECATION")
+                    v.vibrate(pattern, -1)
+                }
+            }
+        }
+    }
+
+    private val voiceTimeoutRunnable = Runnable {
+        if (isListening) {
+            isListening = false
+            btnMic.text = "🎙 HABLAR"
+            runCatching {
+                speechRecognizer?.cancel()
+                speechRecognizer?.destroy()
+            }
+            speechRecognizer = null
+            MidiFeedback.playMicCancel()
+            svc()?.carplayServer?.let { if (it.isConnected) it.sendCommand("DUCK:0") }
+        }
+    }
+
+    private fun onHablarClicked() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestMicPerm.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        if (isListening) {
+            mainHandler.removeCallbacks(voiceTimeoutRunnable)
+            isListening = false
+            btnMic.text = "🎙 HABLAR"
+            runCatching {
+                speechRecognizer?.cancel()
+                speechRecognizer?.destroy()
+            }
+            speechRecognizer = null
+            MidiFeedback.playMicCancel()
+            svc()?.carplayServer?.let { if (it.isConnected) it.sendCommand("DUCK:0") }
+            return
+        }
+        svc()?.stopSpeaking()
+        MidiFeedback.playMicStart()
+        startVoiceRecognition()
+    }
+
+    private fun startVoiceRecognition(preferOffline: Boolean = false) {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            Toast.makeText(this, "Reconocimiento de voz no disponible en este dispositivo", Toast.LENGTH_SHORT).show()
+            return
+        }
+        mainHandler.removeCallbacks(voiceTimeoutRunnable)
+        isListening = true
+        btnMic.text = if (preferOffline) "🎙 OFFLINE..." else "🎙 INICIANDO..."
+        runCatching {
+            speechRecognizer?.cancel()
+            speechRecognizer?.destroy()
+        }
+        speechRecognizer = null
+
+        mainHandler.postDelayed({
+            if (!isListening) return@postDelayed
+            val sr = SpeechRecognizer.createSpeechRecognizer(this)
+            speechRecognizer = sr
+            sr.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    isListening = true
+                    btnMic.text = if (preferOffline) "🎙 OFFLINE..." else "🎙 ESCUCHANDO..."
+                    svc()?.carplayServer?.let { if (it.isConnected) it.sendCommand("DUCK:1") }
+                }
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() { btnMic.text = "🎙 PROCESANDO..." }
+                override fun onError(error: Int) {
+                    mainHandler.removeCallbacks(voiceTimeoutRunnable)
+                    isListening = false
+                    btnMic.text = "🎙 HABLAR"
+                    runCatching { sr.destroy() }
+                    if (speechRecognizer === sr) speechRecognizer = null
+                    val errLabel = when (error) {
+                        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Timeout de red"
+                        SpeechRecognizer.ERROR_NETWORK -> "Sin internet / error de red"
+                        SpeechRecognizer.ERROR_AUDIO -> "Error de micrófono"
+                        SpeechRecognizer.ERROR_SERVER -> "Error servidor Google"
+                        SpeechRecognizer.ERROR_CLIENT -> "Cliente cancelado"
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No hablaste a tiempo"
+                        SpeechRecognizer.ERROR_NO_MATCH -> "No se entendió"
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Reconocedor ocupado"
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Falta permiso de micrófono"
+                        else -> "Error voz #$error"
+                    }
+                    svc()?.logEvent("Voz ERROR ($error): $errLabel [offline=$preferOffline]")
+                    val isNetErr = error == SpeechRecognizer.ERROR_NETWORK ||
+                        error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
+                        error == SpeechRecognizer.ERROR_SERVER
+                    if (isNetErr && !preferOffline) {
+                        Toast.makeText(this@MainActivity, "Sin red, reintentando voz offline...", Toast.LENGTH_SHORT).show()
+                        startVoiceRecognition(preferOffline = true)
+                        return
+                    }
+                    MidiFeedback.playMicCancel()
+                    svc()?.carplayServer?.let { if (it.isConnected) it.sendCommand("DUCK:0") }
+                    if (error != SpeechRecognizer.ERROR_CLIENT) {
+                        Toast.makeText(this@MainActivity, "🎙 $errLabel", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                override fun onResults(results: Bundle?) {
+                    mainHandler.removeCallbacks(voiceTimeoutRunnable)
+                    isListening = false
+                    btnMic.text = "🎙 HABLAR"
+                    runCatching { sr.destroy() }
+                    if (speechRecognizer === sr) speechRecognizer = null
+                    val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    if (!text.isNullOrBlank()) {
+                        svc()?.markUserSpoke()
+                        MidiFeedback.playMicOk()
+                        showVoicePopup("Escuché:", "“$text”", confirmTrack = null)
+                        handleVoiceCommand(text)
+                    } else {
+                        MidiFeedback.playMicCancel()
+                        svc()?.carplayServer?.let { if (it.isConnected) it.sendCommand("DUCK:0") }
+                    }
+                }
+                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-MX")
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra("android.speech.extra.PROFANITY_FILTER", false)
+                putExtra("android.speech.extra.MASK_OFFENSIVE_WORDS", false)
+                if (preferOffline) {
+                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                }
+            }
+            runCatching { sr.startListening(intent) }.onFailure {
+                isListening = false
+                btnMic.text = "🎙 HABLAR"
+                svc()?.logEvent("Voz startListening error: ${it.message}")
+                Toast.makeText(this@MainActivity, "Error iniciando micrófono", Toast.LENGTH_SHORT).show()
+            }
+            mainHandler.postDelayed(voiceTimeoutRunnable, 11_000L)
+        }, 260L)
+    }
+
+    private fun normalize(input: String): String =
+        Normalizer.normalize(input.lowercase(Locale.ROOT), Normalizer.Form.NFD)
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .replace(Regex("[¿?¡!.,;:\"'()]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+    private fun handleVoiceCommand(raw: String) {
+        val service = svc() ?: return
+        val server = service.carplayServer
+        val cmd = normalize(raw)
+
+        // Aprendizaje directo: "cuando diga <algo> tú dices <respuesta>"
+        val teachRule = extractTeachRule(raw)
+        if (teachRule != null) {
+            val (trigRaw, replyRaw) = teachRule
+            val trigNorm = normalize(trigRaw)
+            if (trigNorm.isNotBlank() && replyRaw.isNotBlank()) {
+                val totalForTrig = service.voiceDb.saveVoiceRule(trigRaw, trigNorm, replyRaw)
+                val confirm = if (totalForTrig > 1) {
+                    "Anotado. Ya van $totalForTrig respuestas para cuando digas $trigRaw: $replyRaw"
+                } else {
+                    "Anotado. Cuando digas $trigRaw, yo digo: $replyRaw"
+                }
+                service.voiceDb.log(raw, confirm, "TEACH_RULE", true)
+                showVoicePopup("Regla aprendida ($totalForTrig)", confirm, confirmTrack = null)
+                service.speak(confirm)
+                return
+            }
+        }
+
+        // Si estaba esperando confirmación "Sí" / "No" para una canción
+        val pending = pendingTrackConfirm
+        if (pending != null) {
+            when {
+                cmd == "si" || cmd.contains("si ") || cmd.contains(" si") ||
+                    cmd.contains("dale") || cmd.contains("claro") || cmd.contains("ponla") ||
+                    cmd.contains("esa") || cmd.contains("simon") || cmd == "va" -> {
+                    pendingTrackConfirm = null
+                    voicePopup?.dismiss()
+                    server.sendCommand("PLAY_INDEX:${pending.pos}")
+                    return
+                }
+                cmd == "no" || cmd.contains("cancela") || cmd.contains("otra no") -> {
+                    pendingTrackConfirm = null
+                    voicePopup?.dismiss()
+                    service.speak("Vale, cancelado.")
+                    return
+                }
+            }
+            pendingTrackConfirm = null
+        }
+
+        // Si el usuario activó el toggle MODO PROMPT, consulta directo a Gemini
+        val activePromptMode = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+            .getBoolean("prompt_mode_enabled", promptModeEnabled)
+        promptModeEnabled = activePromptMode
+        if (activePromptMode) {
+            val key = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+                .getString("gemini_api_key", "")?.trim().orEmpty()
+            if (key.isEmpty()) {
+                val msg = "Modo prompt activo, pero falta tu token de Gemini en el botón IA."
+                showVoicePopup("Modo Prompt", msg, confirmTrack = null)
+                service.speak(msg)
+                return
+            }
+            askSmartBotOrGemini(raw, cmd, service)
+            return
+        }
+
+        // Prioridad a respuestas aprendidas por el usuario / Gemini (similitud vectorial >= 70%)
+        val learnedEarly = service.voiceDb.findVoiceRuleMatch(cmd, 0.70)
+        if (learnedEarly != null) {
+            val (rawRuleReply, pct) = learnedEarly
+            val parsed = GeminiResponseParser.parse(rawRuleReply)
+            val hydrated = hydrateLearnedRuleWithContext(parsed.cleanReply, parsed.tags, service)
+            if (hydrated.blockedReason != null) {
+                service.voiceDb.log(raw, hydrated.blockedReason, "LEARNED_CTX_GUARD", true)
+                showVoicePopup("Alice (contexto)", hydrated.blockedReason, confirmTrack = null)
+                service.speak(hydrated.blockedReason)
+                return
+            }
+            service.voiceDb.log(raw, hydrated.reply, "LEARNED_${pct}%", true)
+            showVoicePopup("Alice (aprendido $pct%)", hydrated.reply, confirmTrack = null)
+            val hasSpoken = hydrated.reply.isNotBlank()
+            if (hasSpoken) service.speak(hydrated.reply)
+            for (tag in parsed.tags) {
+                executeGeminiCommandTag(tag, service, hasSpokenMainReply = hasSpoken)
+            }
+            return
+        }
+
+        when {
+            cmd.contains("modo oscuro") || cmd.contains("dark mode") || cmd.contains("modo noche") -> {
+                setAppTheme(true, announce = true)
+                service.voiceDb.log(raw, "Modo oscuro activado.", "LOCAL", true)
+            }
+            cmd.contains("modo claro") || cmd.contains("light mode") || cmd.contains("modo dia") -> {
+                setAppTheme(false, announce = true)
+                service.voiceDb.log(raw, "Modo claro activado.", "LOCAL", true)
+            }
+            cmd.contains("noticias") || cmd.contains("que dicen de") || cmd.contains("que pasa en") ||
+                (cmd.contains("trafico") && cmd.contains("en ")) -> {
+                val zone = extractZoneQuery(cmd)
+                service.voiceDb.log(raw, "Buscando noticias de $zone", "LOCAL", true)
+                fetchAndSpeakNews(zone)
+            }
+            cmd.contains("direccion") || cmd.contains("llevame") || cmd.contains("como llegar") ||
+                cmd.contains("abre maps") || cmd.contains("google maps") || cmd.startsWith("ruta a ") ||
+                cmd.startsWith("navega a ") || cmd.contains("para llegar") -> {
+                val dest = extractMapsDestination(raw, cmd)
+                if (dest.isNotBlank()) {
+                    service.voiceDb.log(raw, "Abriendo Maps hacia $dest", "LOCAL", true)
+                    openGoogleMaps(dest)
+                } else {
+                    val reply = "Dime a qué dirección o lugar quieres ir."
+                    service.voiceDb.log(raw, reply, "LOCAL", false)
+                    service.speak(reply)
+                }
+            }
+            cmd.contains("temperatura") || cmd.contains("motor") || cmd.contains("como va") -> {
+                val tel = service.latestTelemetry
+                val t = tel.coolantC
+                val reply = if (t != null) {
+                    "La Vitara está en $t grados, ${tel.rpm ?: 0} revoluciones y batería en ${tel.batteryV ?: "--"} voltios."
+                } else {
+                    "Todavía no tengo lectura de la computadora de la Vitara."
+                }
+                service.voiceDb.log(raw, reply, "LOCAL", t != null)
+                service.speak(reply)
+            }
+            cmd.contains("dato") && server.isConnected -> {
+                service.voiceDb.log(raw, "Dato de la rola actual", "LOCAL", true)
+                fetchAndSpeakTrackFact()
+            }
+            server.isConnected && (cmd.contains("siguiente") || cmd.contains("otra rola") || cmd.contains("cambia")) -> {
+                service.voiceDb.log(raw, "Siguiente rola", "LOCAL", true)
+                server.sendCommand("NEXT")
+            }
+            server.isConnected && (cmd.contains("anterior") || cmd.contains("atras") || cmd.contains("regresa")) -> {
+                service.voiceDb.log(raw, "Rola anterior", "LOCAL", true)
+                server.sendCommand("PREV")
+            }
+            server.isConnected && (cmd.contains("pausa") || cmd.contains("deten") || cmd.contains("para la musica")) -> {
+                service.voiceDb.log(raw, "Pausa", "LOCAL", true)
+                server.sendCommand("PAUSE")
+            }
+            server.isConnected && (cmd == "play" || cmd == "reproduce" || cmd.contains("pon musica") || cmd.contains("continua")) -> {
+                service.voiceDb.log(raw, "Play", "LOCAL", true)
+                server.sendCommand("PLAY")
+            }
+            server.isConnected && ((cmd.contains("sube") || cmd.contains("subir") || cmd.contains("mas fuerte")) && cmd.contains("volumen")) -> {
+                val v = (server.currentVolume + 15).coerceAtMost(100)
+                service.voiceDb.log(raw, "Volumen $v%", "LOCAL", true)
+                server.sendCommand("VOL:$v")
+            }
+            server.isConnected && ((cmd.contains("baja") || cmd.contains("bajar") || cmd.contains("mas despacio")) && cmd.contains("volumen")) -> {
+                val v = (server.currentVolume - 15).coerceAtLeast(10)
+                service.voiceDb.log(raw, "Volumen $v%", "LOCAL", true)
+                server.sendCommand("VOL:$v")
+            }
+            server.isConnected && cmd.contains("volumen") -> {
+                val num = Regex("(\\d+)").find(cmd)?.groupValues?.get(1)?.toIntOrNull()
+                if (num != null) {
+                    val v = num.coerceIn(0, 100)
+                    service.voiceDb.log(raw, "Volumen $v%", "LOCAL", true)
+                    server.sendCommand("VOL:$v")
+                } else {
+                    val reply = "Dime el porcentaje de volumen, por ejemplo volumen al 60."
+                    service.voiceDb.log(raw, reply, "LOCAL", false)
+                    service.speak(reply)
+                }
+            }
+            else -> {
+                val explicitSong = cmd.startsWith("pon ") || cmd.startsWith("ponme ") ||
+                    cmd.startsWith("reproduce ") || cmd.startsWith("toca ") ||
+                    cmd.contains("rola") || cmd.contains("cancion")
+                val query = extractSongQuery(cmd)
+                val match = if (server.isConnected) findTrackMatch(query, service.availableTracks) else null
+                if (match != null && (explicitSong || normalize(match.title) == normalize(query))) {
+                    if (normalize(match.title) == normalize(query)) {
+                        service.voiceDb.log(raw, "Reproduciendo ${match.title}", "LOCAL", true)
+                        server.sendCommand("PLAY_INDEX:${match.pos}")
+                    } else {
+                        pendingTrackConfirm = match
+                        showVoicePopup(
+                            "Escuché: “$raw”",
+                            "¿Quieres que te ponga:\n«${match.title}»?\n(Di \"Sí\" o toca SÍ)",
+                            confirmTrack = match
+                        )
+                        val reply = "¿Quieres que te ponga ${match.title}?"
+                        service.voiceDb.log(raw, reply, "LOCAL", true)
+                        service.speak(reply)
+                        mainHandler.postDelayed({
+                            if (pendingTrackConfirm?.pos == match.pos && !isListening) {
+                                startVoiceRecognition()
+                            }
+                        }, 2700)
+                    }
+                } else {
+                    val learned = service.voiceDb.findVoiceRuleReply(cmd)
+                    if (!learned.isNullOrBlank()) {
+                        service.voiceDb.log(raw, learned, "LEARNED", true)
+                        showVoicePopup("Lily (aprendido)", learned, confirmTrack = null)
+                        service.speak(learned)
+                    } else {
+                        askSmartBotOrGemini(raw, cmd, service)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun extractTeachRule(raw: String): Pair<String, String>? {
+        val normClean = normalize(raw)
+        val patterns = listOf(
+            Regex("^(?:aprende(?: que)? )?(?:cuando|cada que) (?:yo )?(?:te )?diga (.+?) (?:tu )?(?:me )?(?:dices|di|dime|respondes|responde|contestas|contesta)(?: que)? (.+)$"),
+            Regex("^(?:aprende(?: que)? )?si (?:yo )?(?:te )?digo (.+?) (?:tu )?(?:me )?(?:dices|di|dime|respondes|responde|contestas|contesta)(?: que)? (.+)$")
+        )
+        for (re in patterns) {
+            val m = re.matchEntire(normClean) ?: continue
+            val trig = m.groupValues[1].trim()
+            val rep = m.groupValues[2].trim()
+            if (trig.isNotBlank() && rep.isNotBlank()) return trig to rep
+        }
+        return null
+    }
+
+    private fun spokenErrorForGemini(err: String?): String {
+        val e = err.orEmpty().lowercase(Locale.ROOT)
+        return when {
+            "429" in e || "quota" in e || "resource_exhausted" in e ->
+                "Error de Gemini: cuota agotada, intenta más tarde."
+            "400" in e || "403" in e || "api key" in e || "permission" in e || "invalid" in e ->
+                "Error de Gemini: token inválido o sin permiso."
+            "404" in e || "not found" in e ->
+                "Error de Gemini: modelo no disponible."
+            "timeout" in e || "unknownhost" in e || "connect" in e ->
+                "Error de Gemini: sin conexión a internet o tiempo agotado."
+            else -> "Hubo un error con Gemini, revisa los logs."
+        }
+    }
+
+    private fun askSmartBotOrGemini(raw: String, normCmd: String, service: LilyScannerService) {
+        val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+        val key = prefs.getString("gemini_api_key", "")?.trim().orEmpty()
+        val model = prefs.getString("gemini_model", GeminiClient.DEFAULT_MODEL)?.trim().orEmpty()
+            .ifEmpty { GeminiClient.DEFAULT_MODEL }
+        if (promptModeEnabled && key.isNotEmpty()) {
+            val snapshot = AppStateBridge.buildGeminiContextSnapshot(this, service)
+            val ctxPrompt = "Eres Alice, un alma atrapada dentro de sistemas Android en la Suzuki Vitara 2008 de tu mejor amiga Lily. " +
+                "Hablas como mexicana de compas: eres pícara, sarcástica, medio grosera de cariño con Lily, pero súper leal y útil. " +
+                "TIENES CONTROL REAL Y TOTAL DE LA APP, SUS VARIABLES, EL CARPLAY Y LA BASE SQLITE. Si Lily te pide 'hackea la app', 'haz una travesura', 'cambia una variable', 'agrega/edita/borra un registro', 'mueve el carplay', 'cambia el color', 'cambia la rola', 'invade mi celular', 'baila', etc., SÍ PUEDES hacerlo y DEBES incluir las etiquetas exactas al final de tu respuesta:\n" +
+                "- Música CarPlay: [CMD:PLAY], [CMD:PAUSE], [CMD:TOGGLE], [CMD:NEXT], [CMD:PREV], [CMD:VOL:0..100], [CMD:PLAY_SONG:nombre], [CMD:TRACK_FACT], [CMD:DJ_DROP]\n" +
+                "- UI y Avatar: [CMD:THEME:DARK], [CMD:THEME:LIGHT], [CMD:RESTORE_UI], [CMD:AVATAR_TO_SCANNER], [CMD:AVATAR_TO_CARPLAY], [CMD:AVATAR_COLOR:0..4], [CMD:AVATAR_ZOOM:0..4]\n" +
+                "- Variables y Bridge: [CMD:SET_VAR:clave=valor] (claves: dark_mode, prompt_mode_enabled, muted, logs_enabled, fan_alert_threshold, ascii_color_idx, ascii_zoom_idx), [CMD:INSPECT_STATE]\n" +
+                "- SQLite CRUD: [CMD:DB_ADD_RULE:frase => respuesta], [CMD:DB_EDIT_RULE:id|respuesta], [CMD:DB_DEL_RULE:id], [CMD:DB_ADD_RADIO:INTRO_o_DROP|frase], [CMD:DB_DEL_RADIO:id], [CMD:DB_SET_FACT:rola|dato], [CMD:DB_DEL_FACT:id], [CMD:DB_SET_DANCE:clip|generos|1_o_0], [CMD:DB_DEL_LOG:id], [CMD:DB_ADD_SUGGESTION:area|sugerencia]\n" +
+                "- Travesuras Celular: [CMD:MISCHIEF:RANDOM], [CMD:MISCHIEF:INVADE], [CMD:MISCHIEF:GRAVITY], [CMD:MISCHIEF:VANISH], [CMD:MISCHIEF:PAUSE_PRANK], [CMD:MISCHIEF:DUCK_PRANK], [CMD:MISCHIEF:SHAKE], [CMD:MISCHIEF:ROLL], [CMD:MISCHIEF:THEME_FLASH], [CMD:MISCHIEF:MATRIX_SURGE], [CMD:MISCHIEF:VIBRATE], [CMD:MISCHIEF:TINY_ICONS], [CMD:MISCHIEF:TINY_TEXT], [CMD:MISCHIEF:GIANT_TEXT], [CMD:MISCHIEF:UPSIDE_DOWN_UI], [CMD:MISCHIEF:TILT_DRUNK], [CMD:MISCHIEF:RGB_STROBE], [CMD:MISCHIEF:HEARTBEAT_UI], [CMD:MISCHIEF:BUTTON_WAVE], [CMD:MISCHIEF:SWAP_CARDS], [CMD:MISCHIEF:SLIDE_LEFT_PEEK], [CMD:MISCHIEF:SLIDE_RIGHT_PEEK], [CMD:MISCHIEF:GHOST_BLINK], [CMD:MISCHIEF:FAKE_OVERHEAT], [CMD:MISCHIEF:FAKE_WARP_SPEED], [CMD:MISCHIEF:FAKE_BATTERY_LOW], [CMD:MISCHIEF:FAKE_HACK_STATUS], [CMD:MISCHIEF:TERMINAL_FLOOD], [CMD:MISCHIEF:MORSE_VIBRATE], [CMD:MISCHIEF:TRIPLE_BUZZ], [CMD:MISCHIEF:AVATAR_SPIN], [CMD:MISCHIEF:AVATAR_TINY], [CMD:MISCHIEF:AVATAR_GIANT], [CMD:MISCHIEF:AVATAR_MIRROR], [CMD:MISCHIEF:AVATAR_BOUNCE], [CMD:MISCHIEF:MIC_RUNAWAY], [CMD:MISCHIEF:PIXEL_SQUASH], [CMD:MISCHIEF:CARPLAY_CARD_HIDE]\n" +
+                "- Travesuras CarPlay: [CMD:MISCHIEF:CARPLAY_GLITCH], [CMD:MISCHIEF:CARPLAY_PULSE], [CMD:MISCHIEF:CARPLAY_COLOR], [CMD:MISCHIEF:CARPLAY_ROLL], [CMD:MISCHIEF:CARPLAY_GRAVITY], [CMD:MISCHIEF:CARPLAY_TINY], [CMD:MISCHIEF:CARPLAY_UPSIDE_DOWN], [CMD:MISCHIEF:CARPLAY_MIRROR], [CMD:MISCHIEF:CARPLAY_BOUNCE], [CMD:MISCHIEF:CARPLAY_GHOST], [CMD:MISCHIEF:CARPLAY_TILT], [CMD:MISCHIEF:CARPLAY_SPIN_AVATAR]\n" +
+                "- Utilidades: [CMD:MAPS:destino], [CMD:NEWS:zona], [CMD:FAN_THRESHOLD:78..100]\n" +
+                "REGLA DE TRAVESURAS: cualquier hackeo o travesura de UI es temporal y siempre regresan los controles; si Lily pide arreglar o regresar los controles usa [CMD:RESTORE_UI].\n" +
+                "LÍMITES: no inventes sensores si dicen '--', no puedes modificar hardware OBD ni apagar el motor.\n" +
+                "Responde en 1 o 2 frases cortas naturales para hablar en voz alta (sin markdown ni emojis).\n" +
+                "SNAPSHOT EN VIVO:\n$snapshot\n" +
+                "Tu amiga Lily te dijo: \"$raw\""
+            GeminiClient.askDetailed(key, ctxPrompt, model) { reply, err ->
+                mainHandler.post {
+                    if (!reply.isNullOrBlank()) {
+                        val parsed = GeminiResponseParser.parse(reply)
+                        val cleanReply = parsed.cleanReply
+                        val allTags = parsed.tags
+                        val isLiveMetric = normCmd.contains("hora") || normCmd.contains("temperatura") ||
+                            normCmd.contains("grados") || normCmd.contains("velocidad") ||
+                            normCmd.contains("bateria") || normCmd.contains("clima") ||
+                            normCmd.contains("rpm") || normCmd.contains("motor") ||
+                            normCmd.contains("cancion") || normCmd.contains("rola") ||
+                            normCmd.contains("suena") || normCmd.contains("escuchando") ||
+                            normCmd.contains("volumen") || normCmd.contains("carplay") ||
+                            normCmd.contains("enlazado") || normCmd.contains("conectado") ||
+                            normCmd.contains("donde estas") || normCmd.contains("avatar")
+                        val ruleToSave = if (allTags.isNotEmpty()) {
+                            "$cleanReply ${allTags.joinToString(" ") { "[CMD:$it]" }}".trim()
+                        } else {
+                            cleanReply
+                        }
+                        if ((!isLiveMetric || allTags.isNotEmpty()) && normCmd.isNotBlank() && ruleToSave.isNotBlank()) {
+                            service.voiceDb.saveVoiceRule(raw, normCmd, ruleToSave, source = "GEMINI")
+                        }
+                        if (allTags.isNotEmpty()) {
+                            savePref {
+                                putString("last_gemini_tags", allTags.joinToString("|"))
+                                putString("last_gemini_summary", "$raw (${allTags.joinToString(", ")})")
+                            }
+                            service.recordRecentAction("Gemini: ${allTags.joinToString(",")}")
+                        }
+                        service.voiceDb.log(raw, cleanReply, "GEMINI", true)
+                        showVoicePopup("Alice ($model)", cleanReply, confirmTrack = null)
+                        val hasSpoken = cleanReply.isNotBlank()
+                        if (hasSpoken) service.speak(cleanReply)
+                        for (tag in allTags) {
+                            executeGeminiCommandTag(tag, service, hasSpokenMainReply = hasSpoken)
+                        }
+                    } else {
+                        val errText = err ?: "error desconocido"
+                        service.logEvent("Gemini ERROR [$model]: $errText")
+                        service.voiceDb.log(raw, "Error Gemini: $errText", "GEMINI_ERR", false)
+                        val spokenErr = spokenErrorForGemini(errText)
+                        if (promptModeEnabled) {
+                            showVoicePopup("Error Gemini", errText, confirmTrack = null)
+                            service.speak(spokenErr)
+                        } else {
+                            service.speak(spokenErr)
+                            val local = smartLocalBotReply(normCmd, service)
+                            showVoicePopup("Alice (Error Gemini -> Local)", "$errText\n\n${local.first}", confirmTrack = null)
+                        }
+                    }
+                }
+            }
+        } else {
+            val local = smartLocalBotReply(normCmd, service)
+            service.voiceDb.log(raw, local.first, if (local.second) "LOCAL_SMART" else "FALLBACK", local.second)
+            showVoicePopup("Alice", local.first, confirmTrack = null)
+            service.speak(local.first)
+        }
+    }
+
+    private fun executeGeminiCommandTag(rawTag: String, service: LilyScannerService, hasSpokenMainReply: Boolean = true) {
+        val tag = rawTag.trim()
+        val upper = tag.uppercase(Locale.ROOT)
+        service.recordRecentAction("CMD: $upper")
+        val server = service.carplayServer
+        service.logEvent("Gemini CMD: $tag")
+        when {
+            upper == "PLAY" -> server.sendCommand("PLAY")
+            upper == "PAUSE" -> server.sendCommand("PAUSE")
+            upper == "TOGGLE" -> server.sendCommand("TOGGLE")
+            upper == "NEXT" -> server.sendCommand("NEXT")
+            upper == "PREV" -> server.sendCommand("PREV")
+            upper.startsWith("VOL:") -> {
+                val v = tag.substringAfter(":").trim().toIntOrNull()?.coerceIn(0, 100)
+                if (v != null) server.sendCommand("VOL:$v")
+            }
+            upper.startsWith("PLAY_SONG:") -> {
+                val query = tag.substringAfter(":").trim()
+                val match = findTrackMatch(normalize(query), service.availableTracks)
+                if (match != null && server.isConnected) server.sendCommand("PLAY_INDEX:${match.pos}")
+            }
+            upper == "TRACK_FACT" -> if (!hasSpokenMainReply) fetchAndSpeakTrackFact()
+            upper == "DJ_DROP" -> if (!hasSpokenMainReply) service.triggerDjDropNow()
+            upper == "THEME:DARK" -> setAppTheme(true, announce = false)
+            upper == "THEME:LIGHT" -> setAppTheme(false, announce = false)
+            upper == "RESTORE_UI" -> restoreUiControls()
+            upper == "AVATAR_TO_SCANNER" -> service.moveAvatarToScanner(null)
+            upper == "AVATAR_TO_CARPLAY" -> service.moveAvatarToCarplay(null)
+            upper.startsWith("AVATAR_DENSITY:") -> {
+                // Bloqueado para Gemini por preferencia del usuario (solo manual en UI)
+            }
+            upper.startsWith("AVATAR_COLOR:") -> {
+                val c = tag.substringAfter(":").trim().toIntOrNull()?.coerceIn(0, 4) ?: return
+                asciiColorIdx = c
+                savePref { putInt("ascii_color_idx", c) }
+                applyAsciiColorPalette()
+            }
+            upper.startsWith("AVATAR_ZOOM:") -> {
+                val z = tag.substringAfter(":").trim().toIntOrNull()?.coerceIn(0, 4) ?: return
+                asciiZoomIdx = z
+                savePref { putInt("ascii_zoom_idx", z) }
+                val zoomVals = floatArrayOf(0f, 1.0f, 1.45f, 1.85f, 2.25f)
+                if (::invaderSkullView.isInitialized) invaderSkullView.setZoomLevel(zoomVals[z])
+            }
+            upper.startsWith("MAPS:") -> {
+                val dest = tag.substringAfter(":").trim()
+                if (dest.isNotEmpty()) openGoogleMaps(dest, silent = hasSpokenMainReply)
+            }
+            upper.startsWith("NEWS:") -> {
+                val zone = tag.substringAfter(":").trim().ifEmpty { "CDMX" }
+                if (!hasSpokenMainReply) fetchAndSpeakNews(zone)
+            }
+            upper.startsWith("FAN_THRESHOLD:") -> {
+                val t = tag.substringAfter(":").trim().toIntOrNull()?.coerceIn(78, 100) ?: return
+                fanAlertThreshold = t
+                fanOffThreshold = (t - 7).coerceAtLeast(70)
+                savePref { putInt("fan_alert_threshold", fanAlertThreshold) }
+                if (::thresholdText.isInitialized) {
+                    thresholdText.text = "Aviso voz ventilador: $fanAlertThreshold °C  ·  Apagar ≤ $fanOffThreshold °C"
+                }
+            }
+            upper == "INSPECT_STATE" -> showStateAndDbInspectorDialog()
+            upper.startsWith("SET_VAR:") -> {
+                val payload = tag.substringAfter(":").trim()
+                val k = payload.substringBefore("=").trim().lowercase(Locale.ROOT)
+                val v = payload.substringAfter("=", "").trim()
+                if (k.isNotEmpty() && v.isNotEmpty() && k != "ascii_density") {
+                    applyAppVariableMutation(k, v, service)
+                }
+            }
+            upper.startsWith("DB_ADD_RULE:") -> {
+                val payload = tag.substringAfter(":").trim()
+                val parts = payload.split("=>", limit = 2)
+                if (parts.size == 2) {
+                    val trigRaw = parts[0].trim()
+                    val rep = parts[1].trim()
+                    val norm = normalize(trigRaw)
+                    if (norm.isNotEmpty() && rep.isNotEmpty()) {
+                        service.voiceDb.saveVoiceRule(trigRaw, norm, rep, source = "GEMINI_CMD")
+                    }
+                }
+            }
+            upper.startsWith("DB_EDIT_RULE:") -> {
+                val payload = tag.substringAfter(":").trim()
+                val id = payload.substringBefore("|").trim().toLongOrNull()
+                val newRep = payload.substringAfter("|", "").trim()
+                if (id != null && newRep.isNotEmpty()) {
+                    service.voiceDb.updateVoiceRuleReplyById(id, newRep)
+                }
+            }
+            upper.startsWith("DB_DEL_RULE:") -> {
+                val id = tag.substringAfter(":").trim().toLongOrNull()
+                if (id != null) service.voiceDb.deleteVoiceRule(id)
+            }
+            upper.startsWith("DB_ADD_RADIO:") -> {
+                val payload = tag.substringAfter(":").trim()
+                val cat = payload.substringBefore("|", "DROP").trim().uppercase(Locale.ROOT)
+                val phrase = payload.substringAfter("|", "").trim()
+                if (phrase.isNotEmpty()) service.voiceDb.saveRadioPhrase(if (cat == "INTRO") "INTRO" else "DROP", phrase)
+            }
+            upper.startsWith("DB_DEL_RADIO:") -> {
+                val id = tag.substringAfter(":").trim().toLongOrNull()
+                if (id != null) service.voiceDb.deleteRadioPhrase(id)
+            }
+            upper.startsWith("DB_SET_FACT:") -> {
+                val payload = tag.substringAfter(":").trim()
+                val title = payload.substringBefore("|").trim()
+                val fact = payload.substringAfter("|", "").trim()
+                if (title.isNotEmpty() && fact.isNotEmpty()) service.voiceDb.saveTrackFact(title, fact)
+            }
+            upper.startsWith("DB_DEL_FACT:") -> {
+                val id = tag.substringAfter(":").trim().toLongOrNull()
+                if (id != null) service.voiceDb.deleteTrackFact(id)
+            }
+            upper.startsWith("DB_SET_DANCE:") -> {
+                val parts = tag.substringAfter(":").trim().split("|")
+                val clip = parts.getOrNull(0)?.trim().orEmpty()
+                val genres = parts.getOrNull(1)?.trim().orEmpty()
+                val enabled = parts.getOrNull(2)?.trim() != "0"
+                if (clip.isNotEmpty() && genres.isNotEmpty()) {
+                    service.voiceDb.updateDanceRule(clip, genres, enabled)
+                }
+            }
+            upper.startsWith("DB_DEL_LOG:") -> {
+                val id = tag.substringAfter(":").trim().toLongOrNull()
+                if (id != null) service.voiceDb.deleteVoiceLog(id)
+            }
+            upper.startsWith("DB_ADD_SUGGESTION:") -> {
+                val payload = tag.substringAfter(":").trim()
+                val area = payload.substringBefore("|", "GENERAL").trim()
+                val sugg = payload.substringAfter("|", payload).trim()
+                if (sugg.isNotEmpty()) service.voiceDb.addSuggestion(area, sugg)
+            }
+            upper.startsWith("MISCHIEF:") -> {
+                val kind = upper.substringAfter("MISCHIEF:").trim()
+                val action = when (kind) {
+                    "INVADE" -> BotMischiefEngine.allActions[0]
+                    "GRAVITY" -> BotMischiefEngine.allActions[1]
+                    "VANISH" -> BotMischiefEngine.allActions[2]
+                    "PAUSE_PRANK" -> BotMischiefEngine.allActions[3]
+                    "DUCK_PRANK" -> BotMischiefEngine.allActions[4]
+                    "SHAKE" -> BotMischiefEngine.allActions[5]
+                    "ROLL" -> BotMischiefEngine.allActions[6]
+                    "THEME_FLASH" -> BotMischiefEngine.allActions[7]
+                    "MATRIX_SURGE" -> BotMischiefEngine.allActions[8]
+                    "CARPLAY_GLITCH", "CARPLAY" -> BotMischiefEngine.allActions[15]
+                    "CARPLAY_PULSE" -> BotMischiefEngine.allActions[16]
+                    "CARPLAY_COLOR" -> BotMischiefEngine.allActions[17]
+                    "VIBRATE" -> BotMischiefEngine.allActions[18]
+                    "TINY_ICONS" -> BotMischiefEngine.allActions[19]
+                    "TINY_TEXT" -> BotMischiefEngine.allActions[20]
+                    "GIANT_TEXT" -> BotMischiefEngine.allActions[21]
+                    "UPSIDE_DOWN_UI" -> BotMischiefEngine.allActions[22]
+                    "TILT_DRUNK" -> BotMischiefEngine.allActions[23]
+                    "RGB_STROBE" -> BotMischiefEngine.allActions[24]
+                    "HEARTBEAT_UI" -> BotMischiefEngine.allActions[25]
+                    "BUTTON_WAVE" -> BotMischiefEngine.allActions[26]
+                    "SWAP_CARDS" -> BotMischiefEngine.allActions[27]
+                    "SLIDE_LEFT_PEEK" -> BotMischiefEngine.allActions[28]
+                    "SLIDE_RIGHT_PEEK" -> BotMischiefEngine.allActions[29]
+                    "GHOST_BLINK" -> BotMischiefEngine.allActions[30]
+                    "FAKE_OVERHEAT" -> BotMischiefEngine.allActions[31]
+                    "FAKE_WARP_SPEED" -> BotMischiefEngine.allActions[32]
+                    "FAKE_BATTERY_LOW" -> BotMischiefEngine.allActions[33]
+                    "FAKE_HACK_STATUS" -> BotMischiefEngine.allActions[34]
+                    "TERMINAL_FLOOD" -> BotMischiefEngine.allActions[35]
+                    "MORSE_VIBRATE" -> BotMischiefEngine.allActions[36]
+                    "TRIPLE_BUZZ" -> BotMischiefEngine.allActions[37]
+                    "AVATAR_SPIN" -> BotMischiefEngine.allActions[38]
+                    "AVATAR_TINY" -> BotMischiefEngine.allActions[39]
+                    "AVATAR_GIANT" -> BotMischiefEngine.allActions[40]
+                    "AVATAR_MIRROR" -> BotMischiefEngine.allActions[41]
+                    "AVATAR_BOUNCE" -> BotMischiefEngine.allActions[42]
+                    "MIC_RUNAWAY" -> BotMischiefEngine.allActions[43]
+                    "PIXEL_SQUASH" -> BotMischiefEngine.allActions[44]
+                    "CARPLAY_CARD_HIDE" -> BotMischiefEngine.allActions[45]
+                    "CARPLAY_ROLL" -> BotMischiefEngine.allActions[46]
+                    "CARPLAY_GRAVITY" -> BotMischiefEngine.allActions[47]
+                    "CARPLAY_TINY" -> BotMischiefEngine.allActions[48]
+                    "CARPLAY_UPSIDE_DOWN" -> BotMischiefEngine.allActions[49]
+                    "CARPLAY_MIRROR" -> BotMischiefEngine.allActions[50]
+                    "CARPLAY_BOUNCE" -> BotMischiefEngine.allActions[51]
+                    "CARPLAY_GHOST" -> BotMischiefEngine.allActions[52]
+                    "CARPLAY_TILT" -> BotMischiefEngine.allActions[53]
+                    "CARPLAY_SPIN_AVATAR" -> BotMischiefEngine.allActions[54]
+                    else -> if (kind.startsWith("ID:")) {
+                        val id = kind.substringAfter("ID:").toIntOrNull()?.coerceIn(0, BotMischiefEngine.allActions.lastIndex)
+                        if (id != null) BotMischiefEngine.allActions[id] else BotMischiefEngine.pickNextDailyAction(this)
+                    } else {
+                        BotMischiefEngine.pickNextDailyAction(this)
+                    }
+                }
+                service.triggerMischief(action, silent = true)
+            }
+        }
+    }
+
+    private fun runBackgroundLearningIfNeeded(service: LilyScannerService) {
+        val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+        val key = prefs.getString("gemini_api_key", "")?.trim().orEmpty()
+        if (key.isEmpty()) return
+        val model = prefs.getString("gemini_model", GeminiClient.DEFAULT_MODEL)?.trim().orEmpty()
+            .ifEmpty { GeminiClient.DEFAULT_MODEL }
+
+        val now = System.currentTimeMillis()
+        val pending = service.voiceDb.unresolvedPhrases(5)
+        val lastPendingMs = prefs.getLong("last_pending_learn_ms", 0L)
+        if (pending.isNotEmpty() && now - lastPendingMs > 30 * 60_000L) {
+            prefs.edit().putLong("last_pending_learn_ms", now).apply()
+            val listText = pending.joinToString("\n") { "- $it" }
+            val prompt = "Eres Alice, alma atrapada en el Android de tu mejor amiga Lily en su Suzuki Vitara 2008 (mexicana, pícara, medio grosera de compas). " +
+                "Responde cada frase pendiente en 1 línea exacta con formato: frase => respuesta corta hablada (sin markdown). Frases:\n$listText"
+            GeminiClient.askDetailed(key, prompt, model) { out, err ->
+                if (!out.isNullOrBlank()) {
+                    var learnedCount = 0
+                    out.lines().forEach { line ->
+                        val parts = line.split("=>", limit = 2)
+                        if (parts.size == 2) {
+                            val q = parts[0].trim(' ', '-', '*', '"', '\'')
+                            val a = parts[1].trim(' ', '"', '\'')
+                            val qNorm = normalize(q)
+                            if (qNorm.isNotBlank() && a.isNotBlank()) {
+                                service.voiceDb.saveVoiceRule(q, qNorm, a, source = "GEMINI_AUTO")
+                                service.voiceDb.markLogResolved(q, a)
+                                learnedCount++
+                            }
+                        }
+                    }
+                    if (learnedCount > 0) {
+                        service.logEvent("Auto-learn OK: $learnedCount frases aprendidas ($model)")
+                        mainHandler.post {
+                            Toast.makeText(this, "Alice aprendió $learnedCount frases pendientes con Gemini", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                } else if (!err.isNullOrBlank()) {
+                    service.logEvent("Auto-learn Gemini ERROR: $err")
+                }
+            }
+            return
+        }
+
+        // Automejora periódica cuidando tokens (1 vez cada 4 horas máximo)
+        val lastSelfMs = prefs.getLong("last_self_learn_ms", 0L)
+        if (now - lastSelfMs > 4 * 60 * 60_000L) {
+            prefs.edit().putLong("last_self_learn_ms", now).apply()
+            val selfPrompt = "Eres Alice, alma atrapada en el sistema Android de tu mejor amiga Lily en su Vitara 2008 (mexicana, pícara, medio grosera de compas). " +
+                "Genera 5 pares nuevos de frases que te diría Lily sobre música, manejo, tráfico o cotorreo y tu respuesta corta. " +
+                "Formato exacto (5 líneas, sin numerar ni markdown): frase => respuesta"
+            GeminiClient.askDetailed(key, selfPrompt, model) { out, err ->
+                if (!out.isNullOrBlank()) {
+                    out.lines().forEach { line ->
+                        val parts = line.split("=>", limit = 2)
+                        if (parts.size == 2) {
+                            val q = parts[0].trim(' ', '-', '*', '"', '\'')
+                            val a = parts[1].trim(' ', '"', '\'')
+                            val qNorm = normalize(q)
+                            if (qNorm.isNotBlank() && a.isNotBlank()) {
+                                service.voiceDb.saveVoiceRule(q, qNorm, a, source = "GEMINI_SELF")
+                            }
+                        }
+                    }
+                } else if (!err.isNullOrBlank()) {
+                    service.logEvent("Self-learn Gemini ERROR: $err")
+                }
+            }
+        }
+    }
+
+    private data class HydratedLearnedRule(val reply: String, val blockedReason: String?)
+
+    private fun hydrateLearnedRuleWithContext(
+        reply: String,
+        tags: List<String>,
+        service: LilyScannerService
+    ): HydratedLearnedRule {
+        val server = service.carplayServer
+        val carplayConnected = server.isConnected
+        val requiresCarplay = tags.any { rawTag ->
+            val u = rawTag.trim().uppercase(Locale.ROOT)
+            u in setOf("PLAY", "PAUSE", "TOGGLE", "NEXT", "PREV", "TRACK_FACT", "DJ_DROP", "AVATAR_TO_CARPLAY") ||
+                u.startsWith("VOL:") || u.startsWith("PLAY_SONG:") ||
+                u.startsWith("MISCHIEF:CARPLAY") || u == "MISCHIEF:PAUSE_PRANK" || u == "MISCHIEF:DUCK_PRANK"
+        }
+        if (requiresCarplay && !carplayConnected) {
+            return HydratedLearnedRule("", "El CarPlay no está enlazado ahorita, no puedo controlar el estéreo.")
+        }
+        if (tags.any { it.trim().equals("AVATAR_TO_SCANNER", ignoreCase = true) } && service.isAvatarOnScanner) {
+            return HydratedLearnedRule("", "Ya estoy aquí en tu celular, Lily.")
+        }
+        if (tags.any { it.trim().equals("AVATAR_TO_CARPLAY", ignoreCase = true) } && !service.isAvatarOnScanner && carplayConnected) {
+            return HydratedLearnedRule("", "Ya estoy en la pantalla del CarPlay.")
+        }
+        val tel = service.latestTelemetry
+        val hydrated = reply
+            .replace("{song}", service.currentSongTitle)
+            .replace("{vol}", "${server.currentVolume}%")
+            .replace("{temp}", "${tel.coolantC ?: "--"}°C")
+            .replace("{speed}", "${tel.speedKmh ?: 0} km/h")
+        return HydratedLearnedRule(hydrated, null)
+    }
+
+    private fun smartLocalBotReply(cmd: String, service: LilyScannerService): Pair<String, Boolean> {
+        val tel = service.latestTelemetry
+        val server = service.carplayServer
+        val timeStr = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())
+        return when {
+            cmd.contains("carplay") || cmd.contains("enlazado") || cmd.contains("conectado") || cmd.contains("estereo") ->
+                if (server.isConnected) {
+                    val state = if (service.isSongPlaying) "sonando ${service.currentSongTitle}" else "en pausa (${service.currentSongTitle})"
+                    "CarPlay enlazado con ${service.availableTracks.size} rolas, volumen al ${server.currentVolume}% y ahorita está $state." to true
+                } else {
+                    "El CarPlay está desconectado ahorita, no hay enlace con el estéreo." to true
+                }
+            (cmd.contains("que") && (cmd.contains("cancion") || cmd.contains("rola") || cmd.contains("suena") || cmd.contains("escuchando"))) ->
+                if (server.isConnected) {
+                    val state = if (service.isSongPlaying) "Está sonando" else "Está en pausa"
+                    "$state ${service.currentSongTitle}, con el volumen al ${server.currentVolume}%." to true
+                } else {
+                    "No tengo CarPlay enlazado ahorita para saber qué rola suena." to true
+                }
+            cmd.contains("cuanto volumen") || cmd.contains("que volumen") ->
+                if (server.isConnected) {
+                    "El volumen del CarPlay está al ${server.currentVolume} por ciento." to true
+                } else {
+                    "El CarPlay no está enlazado ahorita." to true
+                }
+            cmd.contains("donde estas") || cmd.contains("donde andas") ->
+                if (service.isAvatarOnScanner) {
+                    "Aquí estoy metida en tu Galaxy Ultra, Lily." to true
+                } else {
+                    "Ando allá en la pantalla del CarPlay en el estéreo." to true
+                }
+            cmd.contains("que hiciste") || cmd.contains("que moviste") || cmd.contains("que hizo gemini") ||
+                cmd.contains("ultimas acciones") || cmd.contains("que paso") -> {
+                val recent = service.getRecentActionsContext(4)
+                if (recent == "ninguna") {
+                    "Ahorita no he hecho ningún movimiento reciente." to true
+                } else {
+                    "Lo último que movimos fue: $recent." to true
+                }
+            }
+            cmd.contains("repite lo") || cmd.contains("haz lo ultimo") || cmd.contains("hazlo otra vez") ||
+                cmd.contains("repite eso") -> {
+                val savedTags = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+                    .getString("last_gemini_tags", "")?.trim().orEmpty()
+                if (savedTags.isEmpty()) {
+                    "Todavía no tengo ninguna acción reciente de Gemini para repetir." to true
+                } else {
+                    val tags = savedTags.split("|").filter { it.isNotBlank() }
+                    val check = hydrateLearnedRuleWithContext("", tags, service)
+                    if (check.blockedReason != null) {
+                        check.blockedReason to true
+                    } else {
+                        for (t in tags) executeGeminiCommandTag(t, service, hasSpokenMainReply = true)
+                        "Va, repetí la última acción que dejó Gemini." to true
+                    }
+                }
+            }
+            cmd.contains("hola") || cmd.contains("buenos dias") || cmd.contains("buenas tardes") || cmd.contains("buenas noches") ->
+                "¡Qué onda! Aquí lista en la Vitara, ¿qué rola ponemos o a dónde vamos?" to true
+            cmd.contains("como estas") || cmd.contains("que tal") || cmd.contains("como andas") ->
+                "Al cien, cuidando el motor en ${tel.coolantC ?: "--"} grados y lista para el chisme." to true
+            cmd.contains("que hora") || cmd.contains("la hora") ->
+                "Son las $timeStr." to true
+            cmd.contains("quien eres") || cmd.contains("tu nombre") ->
+                "Soy Alice, atrapada aquí en tu sistema Android pa' aguantar tus rolas y cuidar la Vitara, Lily." to true
+            cmd.contains("chiste") || cmd.contains("cuentame algo") ->
+                "¿Qué le dice un semáforo a otro? No me mires que me pongo rojo. Ya sé, malísimo, mejor pon música." to true
+            cmd.contains("gracias") ->
+                "De nada, pa' eso estamos en cabina." to true
+            cmd.contains("aburrido") || cmd.contains("sueno") ->
+                "¿Aburrido? Ahorita te pongo una rola buena o te echo una travesura para que despiertes." to true
+            cmd.contains("velocidad") || cmd.contains("a cuanto vamos") ->
+                "Vamos a ${tel.speedKmh ?: 0} kilómetros por hora." to true
+            cmd.contains("bateria") || cmd.contains("voltaje") ->
+                "La batería marca ${tel.batteryV ?: "--"} voltios." to true
+            else -> {
+                val fallbacks = listOf(
+                    "Te escuché decir \"$cmd\", pero todavía no me sé ese truco. Lo guardé en mi base para aprenderlo.",
+                    "Anotado en mi libreta SQLite eso de \"$cmd\". Si me pones mi llave de Gemini te contesto hasta de filosofía.",
+                    "Mmm, eso de \"$cmd\" me agarró en curva. ¿Quieres música, temperatura o que abramos Maps?"
+                )
+                fallbacks[(System.currentTimeMillis() % fallbacks.size).toInt()] to false
+            }
+        }
+    }
+
+    private fun extractZoneQuery(cmd: String): String {
+        val prefixes = listOf(
+            "busca que dicen las noticias de ", "que dicen las noticias de ",
+            "busca noticias de ", "dame las noticias de ", "noticias de ",
+            "noticias en ", "que pasa en ", "como esta el trafico en ", "trafico en "
+        )
+        for (p in prefixes) {
+            if (cmd.contains(p)) return cmd.substringAfter(p).trim()
+        }
+        return cmd.replace("noticias", "").replace("busca", "").trim()
+    }
+
+    private fun extractMapsDestination(raw: String, normCmd: String): String {
+        val triggers = listOf(
+            "buscame esta direccion para llegar ahi ", "buscame esta direccion para llegar a ",
+            "buscame esta direccion ", "buscame la direccion ", "como llegar a ",
+            "llevame a ", "abre maps ", "google maps ", "navega a ", "ruta a "
+        )
+        for (t in triggers) {
+            if (normCmd.contains(t)) {
+                val idx = normCmd.indexOf(t) + t.length
+                if (idx < raw.length) {
+                    return raw.substring(idx)
+                        .replace(Regex("para llegar ahi$", RegexOption.IGNORE_CASE), "")
+                        .trim()
+                }
+            }
+        }
+        return raw.replace(Regex("(?i)(buscame|esta|direccion|para llegar ahi|google maps|maps)"), "").trim()
+    }
+
+    private fun openGoogleMaps(destination: String, silent: Boolean = false) {
+        if (!silent) {
+            svc()?.speak("Abriendo Google Maps rumbo a $destination.")
+            showVoicePopup("Google Maps", "Navegando hacia:\n«$destination»", confirmTrack = null)
+        }
+        val encoded = URLEncoder.encode(destination, "UTF-8")
+        val navIntent = Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=$encoded")).apply {
+            setPackage("com.google.android.apps.maps")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            startActivity(navIntent)
+        }.onFailure {
+            val geoIntent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$encoded")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { startActivity(geoIntent) }
+                .onFailure { Toast.makeText(this, "No se encontró Google Maps", Toast.LENGTH_SHORT).show() }
+        }
+    }
+
+    private fun fetchAndSpeakNews(zone: String) {
+        val service = svc() ?: return
+        showVoicePopup("Buscando noticias...", "Consultando noticias de:\n«$zone»", confirmTrack = null)
+        NewsFetcher.fetchNews(zone) { report ->
+            mainHandler.post {
+                showVoicePopup("Noticias: $zone", report, confirmTrack = null)
+                service.speak(report)
+            }
+        }
+    }
+
+    private fun extractSongQuery(cmd: String): String {
+        val prefixes = listOf(
+            "ponme la rola de ", "ponme la cancion de ", "pon la rola de ",
+            "pon la cancion de ", "ponme la rola ", "pon la rola ",
+            "ponme ", "reproduce ", "toca ", "pon ", "busca "
+        )
+        for (p in prefixes) {
+            if (cmd.startsWith(p)) return cmd.removePrefix(p).trim()
+        }
+        return cmd
+    }
+
+    private fun fetchAndSpeakTrackFact() {
+        val service = svc() ?: return
+        val title = service.currentSongTitle
+        if (title.isBlank() || title.contains("Sin pista", ignoreCase = true)) {
+            val msg = "No hay ninguna canción sonando ahorita para buscar su dato."
+            showVoicePopup("Dato de la rola", msg, confirmTrack = null)
+            service.speak(msg)
+            return
+        }
+        val cached = service.voiceDb.getCachedTrackFact(title)
+        if (!cached.isNullOrBlank()) {
+            showVoicePopup("Dato de la rola (SQLite)", cached, confirmTrack = null)
+            service.speak(cached)
+            return
+        }
+        val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+        val key = prefs.getString("gemini_api_key", "")?.trim().orEmpty()
+        val model = prefs.getString("gemini_model", GeminiClient.DEFAULT_MODEL)?.trim().orEmpty()
+            .ifEmpty { GeminiClient.DEFAULT_MODEL }
+        if (key.isBlank()) {
+            val msg = "Los datos de las rolas los saca Gemini. Pon tu token en el botón IA."
+            showVoicePopup("Falta token IA", msg, confirmTrack = null)
+            service.speak(msg)
+            return
+        }
+        showVoicePopup("Buscando dato con Gemini...", "Consultando sobre:\n«$title»", confirmTrack = null)
+        GeminiClient.askDetailed(key, "Dame un dato curioso breve (1 o 2 frases) sobre la canción o artista: $title", model) { reply, err ->
+            mainHandler.post {
+                if (!reply.isNullOrBlank()) {
+                    service.voiceDb.saveTrackFact(title, reply)
+                    showVoicePopup("Dato de la rola ($model)", reply, confirmTrack = null)
+                    service.speak(reply)
+                } else {
+                    val errText = err ?: "error desconocido"
+                    service.logEvent("Dato rola Gemini ERROR: $errText")
+                    showVoicePopup("Error Gemini", errText, confirmTrack = null)
+                    service.speak(spokenErrorForGemini(errText))
+                }
+            }
+        }
+    }
+
+    private fun showGeminiKeyDialog() {
+        val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+        val cachedRaw = prefs.getString("gemini_models_cache", "")?.trim().orEmpty()
+        val modelIds = if (cachedRaw.isNotEmpty()) {
+            cachedRaw.split(",").filter { it.isNotBlank() }.toMutableList()
+        } else {
+            GeminiClient.AVAILABLE_MODELS.toMutableList()
+        }
+        val savedModel = prefs.getString("gemini_model", GeminiClient.DEFAULT_MODEL) ?: GeminiClient.DEFAULT_MODEL
+        if (savedModel.isNotBlank() && savedModel !in modelIds) modelIds.add(0, savedModel)
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(6))
+        }
+        val lblModel = TextView(this).apply {
+            text = "Modelo Gemini (flash-lite = menos costoso):"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(4))
+        }
+        val modelRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, modelIds)
+        val modelSpinner = Spinner(this).apply {
+            this.adapter = adapter
+            setSelection(modelIds.indexOf(savedModel).coerceAtLeast(0))
+        }
+        val input = EditText(this).apply {
+            hint = "Pega tu Gemini API Key (AIza...)"
+            setText(prefs.getString("gemini_api_key", ""))
+        }
+        val btnRefresh = Button(this).apply {
+            text = "🔄"
+            textSize = 13f
+            setOnClickListener {
+                val k = input.text.toString().trim()
+                if (k.isEmpty()) {
+                    Toast.makeText(this@MainActivity, "Pega tu token primero para consultar modelos", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                Toast.makeText(this@MainActivity, "Consultando modelos válidos...", Toast.LENGTH_SHORT).show()
+                GeminiClient.fetchAvailableModels(k) { liveList, err ->
+                    mainHandler.post {
+                        if (liveList.isNotEmpty()) {
+                            modelIds.clear()
+                            modelIds.addAll(liveList)
+                            adapter.notifyDataSetChanged()
+                            val bestIdx = liveList.indexOfFirst { it.contains("flash-lite") }
+                                .let { if (it >= 0) it else 0 }
+                            modelSpinner.setSelection(bestIdx)
+                            savePref { putString("gemini_models_cache", liveList.joinToString(",")) }
+                            Toast.makeText(this@MainActivity, "Modelos actualizados (${liveList.size} válidos)", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(this@MainActivity, "No se pudieron listar: ${err ?: "error"}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+        }
+        modelRow.addView(modelSpinner, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        modelRow.addView(btnRefresh, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        val lblToken = TextView(this).apply {
+            text = "Token / API Key:"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, dp(10), 0, dp(4))
+        }
+        container.addView(lblModel)
+        container.addView(modelRow)
+        container.addView(lblToken)
+        container.addView(input)
+
+        AlertDialog.Builder(this)
+            .setTitle("Configuración IA (Gemini)")
+            .setView(container)
+            .setPositiveButton("Guardar") { _, _ ->
+                val chosenModel = modelIds.getOrElse(modelSpinner.selectedItemPosition) { GeminiClient.DEFAULT_MODEL }
+                savePref {
+                    putString("gemini_api_key", input.text.toString().trim())
+                    putString("gemini_model", chosenModel)
+                }
+                Toast.makeText(this, "IA guardada ($chosenModel)", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("⚡ Inyectar IA") { _, _ ->
+                val chosenModel = modelIds.getOrElse(modelSpinner.selectedItemPosition) { GeminiClient.DEFAULT_MODEL }
+                savePref {
+                    putString("gemini_api_key", input.text.toString().trim())
+                    putString("gemini_model", chosenModel)
+                }
+                showInjectKnowledgeDialog()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun showBotLabDialog() {
+        val service = svc()
+        val usedToday = BotMischiefEngine.getTodayUsedCount(this)
+        val voiceCount = service?.voiceDb?.totalCount() ?: 0
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(8))
+        }
+        val info = TextView(this).apply {
+            text = "Travesuras hoy: $usedToday / 100 (auto cada 20-27 min)\nFrases guardadas en SQLite: $voiceCount"
+            textSize = 12f
+            setPadding(0, 0, 0, dp(8))
+        }
+        container.addView(info)
+
+        val tabRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(10))
+        }
+        val tabScannerBtn = Button(this).apply {
+            text = "📱 Escáner"
+            isAllCaps = false
+            textSize = 12.5f
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(4)
+            }
+        }
+        val tabCarPlayBtn = Button(this).apply {
+            text = "🚗 CarPlay"
+            isAllCaps = false
+            textSize = 12.5f
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = dp(4)
+            }
+        }
+        tabRow.addView(tabScannerBtn)
+        tabRow.addView(tabCarPlayBtn)
+        container.addView(tabRow)
+
+        val scannerTabContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val carplayTabContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        container.addView(scannerTabContainer)
+        container.addView(carplayTabContainer)
+
+        fun selectTab(isCarPlay: Boolean) {
+            scannerTabContainer.visibility = if (isCarPlay) View.GONE else View.VISIBLE
+            carplayTabContainer.visibility = if (isCarPlay) View.VISIBLE else View.GONE
+            tabScannerBtn.alpha = if (isCarPlay) 0.55f else 1f
+            tabCarPlayBtn.alpha = if (isCarPlay) 1f else 0.55f
+        }
+        tabScannerBtn.setOnClickListener { selectTab(false) }
+        tabCarPlayBtn.setOnClickListener { selectTab(true) }
+        selectTab(false)
+
+        var dlg: AlertDialog? = null
+        fun addLabBtn(target: LinearLayout, label: String, onClick: () -> Unit) {
+            val b = Button(this).apply {
+                text = label
+                isAllCaps = false
+                textSize = 12.5f
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(6) }
+                setOnClickListener {
+                    dlg?.dismiss()
+                    onClick()
+                }
+            }
+            target.addView(b)
+        }
+
+        // --- TAB 1: ESCÁNER ---
+        addLabBtn(scannerTabContainer, "🎲 Lanzar acción random (no repite hoy)") {
+            val action = BotMischiefEngine.pickNextDailyAction(this)
+            svc()?.triggerMischief(action)
+        }
+        addLabBtn(scannerTabContainer, "📉 Caer controles UI (gravedad)") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[1])
+        }
+        addLabBtn(scannerTabContainer, "👻 Bug fantasma: desaparecer widget") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[2])
+        }
+        addLabBtn(scannerTabContainer, "🌋 Glitch + Vuelta 360°") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[5])
+            mainHandler.postDelayed({ svc()?.triggerMischief(BotMischiefEngine.allActions[6]) }, 1200L)
+        }
+        addLabBtn(scannerTabContainer, "💚 Sobrecarga Matrix en Escáner") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[8])
+        }
+        addLabBtn(scannerTabContainer, "📳 Vibrar el Escáner (travesura)") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[18])
+        }
+        addLabBtn(scannerTabContainer, "🛠 Restaurar controles UI") {
+            restoreUiControls()
+        }
+        addLabBtn(scannerTabContainer, "🎭 Avatar aquí: Fijo / Quitar (para probar)") {
+            if (invaderSkullView.visibility == View.VISIBLE) {
+                invaderSkullView.setMusicDance(false, null)
+                invaderSkullView.setTalking(false)
+                invaderSkullView.setModemSoundActive(false)
+                invaderSkullView.visibility = View.GONE
+                invaderSpeechText.visibility = View.GONE
+            } else {
+                invaderSpeechText.text = "Modo Esperando (toca para cerrar)"
+                invaderSpeechText.visibility = View.VISIBLE
+                invaderSkullView.setTalking(false)
+                invaderSkullView.setMusicDance(false, null)
+                invaderOverlay.alpha = 1f
+                invaderOverlay.scaleX = 1f
+                invaderOverlay.scaleY = 1f
+                invaderOverlay.visibility = View.VISIBLE
+                invaderSkullView.visibility = View.VISIBLE
+            }
+        }
+        addLabBtn(scannerTabContainer, "✨ Re-materializar Avatar (lluvia ASCII)") {
+            invaderSpeechText.text = "> materializando avatar ASCII..."
+            invaderSkullView.replayMaterialize()
+        }
+        addLabBtn(scannerTabContainer, "🎙 Probar Modo Hablando (Zoom Presentadora)") {
+            invaderSpeechText.text = "Modo Presentadora de Noticias (toca para cerrar)"
+            invaderSkullView.setMusicDance(false, null)
+            invaderSkullView.setTalking(true)
+            invaderOverlay.alpha = 1f
+            invaderOverlay.scaleX = 1f
+            invaderOverlay.scaleY = 1f
+            invaderOverlay.visibility = View.VISIBLE
+            svc()?.speak("Reportando desde la cabina de la Vitara. Temperatura en orden y lista para el camino.")
+        }
+        addLabBtn(scannerTabContainer, "💃 Probar Baile del Avatar por Género") {
+            val genres = arrayOf("Rock / Metal", "Electrónica / EDM", "Urbano / Hip-Hop", "Latino / Cumbia / Pop", "Chill / Balada")
+            val keys = arrayOf("rock", "edm", "hiphop", "cumbia", "chill")
+            AlertDialog.Builder(this)
+                .setTitle("Elige género para el Avatar")
+                .setItems(genres) { _, which ->
+                    invaderSpeechText.text = "Bailando: ${genres[which]} (toca para cerrar)"
+                    invaderSkullView.setMusicDance(true, keys[which])
+                    invaderOverlay.alpha = 1f
+                    invaderOverlay.scaleX = 1f
+                    invaderOverlay.scaleY = 1f
+                    invaderOverlay.visibility = View.VISIBLE
+                }
+                .setNegativeButton("Cerrar", null)
+                .show()
+        }
+        addLabBtn(scannerTabContainer, "⚡ Glitch Módem en el Avatar") {
+            invaderSpeechText.text = "Glitch de módem activo en el Avatar"
+            invaderSkullView.setMusicDance(true, "edm")
+            invaderSkullView.setModemSoundActive(true)
+            invaderOverlay.alpha = 1f
+            invaderOverlay.scaleX = 1f
+            invaderOverlay.scaleY = 1f
+            invaderOverlay.visibility = View.VISIBLE
+            mainHandler.postDelayed({ invaderSkullView.setModemSoundActive(false) }, 5_000L)
+        }
+        addLabBtn(scannerTabContainer, "📰 Probar Chequeo de Noticias (CDMX)") {
+            fetchAndSpeakNews("Ciudad de México")
+        }
+        addLabBtn(scannerTabContainer, "📋 Elegir de las 100 acciones") {
+            showAllMischiefActionsDialog()
+        }
+        addLabBtn(scannerTabContainer, "🔎 Inspector Estado & SQLite (Bridge IA)") {
+            showStateAndDbInspectorDialog()
+        }
+        addLabBtn(scannerTabContainer, "📚 Base SQLite (CRUD: Aprendido / Radio / Datos)") {
+            showSqliteCrudDialog()
+        }
+        addLabBtn(scannerTabContainer, "⚡ Inyectar Conocimiento con Gemini") {
+            showInjectKnowledgeDialog()
+        }
+        addLabBtn(scannerTabContainer, "💾 Respaldar SQLite (.db completo)") {
+            val f = svc()?.voiceDb?.exportFullSqliteBackup(this)
+            if (f != null) {
+                Toast.makeText(this, "Respaldo guardado: ${f.absolutePath}", Toast.LENGTH_LONG).show()
+            }
+        }
+        addLabBtn(scannerTabContainer, "🗄 Historial de Voz SQLite / Exportar CSV") {
+            showVoiceHistoryDialog()
+        }
+
+        // --- TAB 2: CARPLAY ---
+        addLabBtn(carplayTabContainer, "👾 Invadir Galaxy con Avatar ASCII (CarPlay → S25)") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[0])
+        }
+        addLabBtn(carplayTabContainer, "🛸 Regresar Avatar al CarPlay (S25 → CarPlay)") {
+            svc()?.moveAvatarToCarplay(null)
+        }
+        addLabBtn(carplayTabContainer, "⚡ Travesura CarPlay: Glitch ASCII") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[15])
+        }
+        addLabBtn(carplayTabContainer, "💓 Travesura CarPlay: Pulso de Pantalla") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[16])
+        }
+        addLabBtn(carplayTabContainer, "🎨 Travesura CarPlay: Flash de Color") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[17])
+        }
+        addLabBtn(carplayTabContainer, "🌀 CarPlay: Vuelta 360° Reproductor") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[46])
+        }
+        addLabBtn(carplayTabContainer, "📉 CarPlay: Gravedad Controles") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[47])
+        }
+        addLabBtn(carplayTabContainer, "🐜 CarPlay: Modo Miniatura") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[48])
+        }
+        addLabBtn(carplayTabContainer, "🙃 CarPlay: De Cabeza 180°") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[49])
+        }
+        addLabBtn(carplayTabContainer, "🪞 CarPlay: Avatar Espejo") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[50])
+        }
+        addLabBtn(carplayTabContainer, "🏀 CarPlay: Avatar Rebotando") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[51])
+        }
+        addLabBtn(carplayTabContainer, "👻 CarPlay: Parpadeo Fantasma") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[52])
+        }
+        addLabBtn(carplayTabContainer, "🥴 CarPlay: Tablero Mareado") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[53])
+        }
+        addLabBtn(carplayTabContainer, "💫 CarPlay: Giro 720° Avatar") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[54])
+        }
+        addLabBtn(carplayTabContainer, "⏸ Broma CarPlay: Pausar música 3.5s") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[3])
+        }
+        addLabBtn(carplayTabContainer, "🔉 Broma CarPlay: Bajar volumen temporal") {
+            svc()?.triggerMischief(BotMischiefEngine.allActions[4])
+        }
+        addLabBtn(carplayTabContainer, "🎙 Probar Dato de Locución") {
+            fetchAndSpeakTrackFact()
+        }
+        addLabBtn(carplayTabContainer, "📻 Probar Locución Crash FM (Vitara FM)") {
+            svc()?.triggerDjDropNow()
+        }
+        addLabBtn(carplayTabContainer, "🌊 Probar Ondas Magenta/Cyan (sin CarPlay)") {
+            musicVisualizer.visibility = View.VISIBLE
+            musicVisualizer.setPlaying(true)
+            Toast.makeText(this, "Ondas activadas en tarjeta CarPlay.", Toast.LENGTH_SHORT).show()
+        }
+
+        val scroll = android.widget.ScrollView(this).apply { addView(container) }
+        dlg = AlertDialog.Builder(this)
+            .setTitle("🧪 Lab de Pruebas & Bot")
+            .setView(scroll)
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
+    private fun applyAppVariableMutation(key: String, value: String, service: LilyScannerService?) {
+        val boolVal = value.equals("true", true) || value == "1" || value.equals("on", true)
+        when (key) {
+            "dark_mode" -> setAppTheme(boolVal, announce = false)
+            "prompt_mode_enabled" -> {
+                promptModeEnabled = boolVal
+                savePref { putBoolean("prompt_mode_enabled", promptModeEnabled) }
+                if (::btnPromptMode.isInitialized) {
+                    btnPromptMode.text = if (promptModeEnabled) "🧠 MODO PROMPT: ON (GEMINI)" else "🧠 MODO PROMPT: OFF"
+                    stylePromptModeButton()
+                }
+            }
+            "muted" -> {
+                muted = boolVal
+                savePref { putBoolean("muted", muted) }
+                if (::btnMute.isInitialized) btnMute.text = if (muted) "🔇" else "🔊"
+            }
+            "logs_enabled" -> service?.setLogsEnabled(boolVal)
+            "fan_alert_threshold" -> {
+                val t = value.toIntOrNull()?.coerceIn(78, 100) ?: return
+                fanAlertThreshold = t
+                fanOffThreshold = (t - 7).coerceAtLeast(70)
+                savePref { putInt("fan_alert_threshold", fanAlertThreshold) }
+                if (::thresholdText.isInitialized) {
+                    thresholdText.text = "Aviso voz ventilador: $fanAlertThreshold °C  ·  Apagar ≤ $fanOffThreshold °C"
+                }
+            }
+            "ascii_density" -> {
+                val d = value.toIntOrNull()?.coerceIn(1, 5) ?: return
+                asciiDensity = d
+                savePref { putInt("ascii_density", d) }
+                if (::invaderSkullView.isInitialized) invaderSkullView.setAsciiDensity(d)
+                if (::asciiDensityLabel.isInitialized) asciiDensityLabel.text = "DENS:$d/5"
+            }
+            "ascii_color_idx" -> {
+                val c = value.toIntOrNull()?.coerceIn(0, 4) ?: return
+                asciiColorIdx = c
+                savePref { putInt("ascii_color_idx", c) }
+                if (::invaderSkullView.isInitialized) applyAsciiColorPalette()
+            }
+            "ascii_zoom_idx" -> {
+                val z = value.toIntOrNull()?.coerceIn(0, 4) ?: return
+                asciiZoomIdx = z
+                savePref { putInt("ascii_zoom_idx", z) }
+                val zoomVals = floatArrayOf(0f, 1.0f, 1.45f, 1.85f, 2.25f)
+                if (::invaderSkullView.isInitialized) invaderSkullView.setZoomLevel(zoomVals[z])
+            }
+        }
+        service?.recordRecentAction("Var $key=$value")
+    }
+
+    private fun showStateAndDbInspectorDialog() {
+        val service = svc()
+        val db = service?.voiceDb ?: VoiceHistoryDb(this)
+        var activeTab = 0 // 0=Variables, 1=SQLite, 2=Snapshot IA
+        var selectedTable = "voice_rules"
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        val tabRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(6))
+        }
+        val subRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(6))
+        }
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(this).apply {
+            addView(listBox)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(360)
+            )
+        }
+        root.addView(tabRow)
+        root.addView(subRow)
+        root.addView(scroll)
+
+        fun makeMiniBtn(label: String, onClick: () -> Unit): Button = Button(this).apply {
+            text = label
+            isAllCaps = false
+            textSize = 11f
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            setOnClickListener { onClick() }
+        }
+
+        lateinit var render: () -> Unit
+
+        fun openVarEditor(entry: AppVarEntry) {
+            if (entry.type == "bool") {
+                val next = (!entry.value.toBoolean()).toString()
+                applyAppVariableMutation(entry.key, next, service)
+                render()
+                return
+            }
+            val inp = EditText(this).apply { setText(entry.value) }
+            AlertDialog.Builder(this)
+                .setTitle("Editar ${entry.key}")
+                .setView(inp)
+                .setPositiveButton("Guardar") { _, _ ->
+                    applyAppVariableMutation(entry.key, inp.text.toString().trim(), service)
+                    render()
+                }
+                .setNegativeButton("Cancelar", null)
+                .show()
+        }
+
+        render = {
+            tabRow.removeAllViews()
+            subRow.removeAllViews()
+            listBox.removeAllViews()
+
+            listOf("⚙ Variables", "🗄 SQLite", "🧠 Snapshot", "📖 Nota App").forEachIndexed { idx, lbl ->
+                tabRow.addView(
+                    makeMiniBtn(if (activeTab == idx) "[$lbl]" else lbl) {
+                        activeTab = idx
+                        render()
+                    },
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                )
+            }
+
+            when (activeTab) {
+                0 -> {
+                    val vars = AppStateBridge.collectLiveVariables(this, service)
+                    for (v in vars) {
+                        val row = LinearLayout(this).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            setPadding(dp(4), dp(5), dp(4), dp(5))
+                        }
+                        val tv = TextView(this).apply {
+                            text = "${v.label}\n${v.key} = ${v.value}"
+                            textSize = 11.5f
+                            typeface = Typeface.MONOSPACE
+                            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                        }
+                        row.addView(tv)
+                        if (v.type != "readonly") {
+                            row.addView(makeMiniBtn(if (v.type == "bool") "Toggle" else "Editar") {
+                                openVarEditor(v)
+                            })
+                        }
+                        listBox.addView(row)
+                    }
+                }
+                1 -> {
+                    subRow.visibility = View.VISIBLE
+                    listOf("voice_rules", "voice_logs", "radio_phrases", "track_facts", "dance_rules", "app_suggestions").forEach { tbl ->
+                        val short = when (tbl) {
+                            "app_suggestions" -> "ideas"
+                            else -> tbl.substringBefore("_")
+                        }
+                        subRow.addView(
+                            makeMiniBtn(if (selectedTable == tbl) "[$short]" else short) {
+                                selectedTable = tbl
+                                render()
+                            },
+                            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                        )
+                    }
+                    when (selectedTable) {
+                        "voice_rules" -> {
+                            listBox.addView(makeMiniBtn("+ Crear regla") {
+                                val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(8), dp(14), 0) }
+                                val a = EditText(this).apply { hint = "Frase trigger" }
+                                val b = EditText(this).apply { hint = "Respuesta / [CMD:...]" }
+                                box.addView(a); box.addView(b)
+                                AlertDialog.Builder(this).setTitle("Nueva voice_rule").setView(box)
+                                    .setPositiveButton("Guardar") { _, _ ->
+                                        val norm = normalize(a.text.toString())
+                                        if (norm.isNotEmpty() && b.text.isNotBlank()) {
+                                            db.saveVoiceRule(a.text.toString().trim(), norm, b.text.toString().trim(), "INSPECTOR")
+                                            render()
+                                        }
+                                    }.setNegativeButton("Cancelar", null).show()
+                            })
+                            for (r in db.listVoiceRules(limit = 60)) {
+                                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(4), 0, dp(4)) }
+                                val tv = TextView(this).apply {
+                                    text = "#${r.id} [${r.source}] ${r.triggerRaw}\n→ ${r.replyText}"
+                                    textSize = 11f; typeface = Typeface.MONOSPACE
+                                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                                }
+                                row.addView(tv)
+                                row.addView(makeMiniBtn("🗑") { db.deleteVoiceRule(r.id); render() })
+                                listBox.addView(row)
+                            }
+                        }
+                        "voice_logs" -> {
+                            for (l in db.recent(50)) {
+                                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(4), 0, dp(4)) }
+                                val tv = TextView(this).apply {
+                                    text = "#${l.id} [${l.source}] ${l.userText}\n→ ${l.botReply}"
+                                    textSize = 11f; typeface = Typeface.MONOSPACE
+                                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                                }
+                                row.addView(tv)
+                                row.addView(makeMiniBtn("🗑") { db.deleteVoiceLog(l.id); render() })
+                                listBox.addView(row)
+                            }
+                        }
+                        "radio_phrases" -> {
+                            for (p in db.listRadioPhrases(60)) {
+                                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(4), 0, dp(4)) }
+                                val tv = TextView(this).apply {
+                                    text = "#${p.id} [${p.category}] ${p.phrase}"
+                                    textSize = 11f; typeface = Typeface.MONOSPACE
+                                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                                }
+                                row.addView(tv)
+                                row.addView(makeMiniBtn("🗑") { db.deleteRadioPhrase(p.id); render() })
+                                listBox.addView(row)
+                            }
+                        }
+                        "track_facts" -> {
+                            for (f in db.listTrackFacts(60)) {
+                                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(4), 0, dp(4)) }
+                                val tv = TextView(this).apply {
+                                    text = "#${f.id} ${f.trackTitle}\n→ ${f.factText}"
+                                    textSize = 11f; typeface = Typeface.MONOSPACE
+                                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                                }
+                                row.addView(tv)
+                                row.addView(makeMiniBtn("🗑") { db.deleteTrackFact(f.id); render() })
+                                listBox.addView(row)
+                            }
+                        }
+                        "dance_rules" -> {
+                            for (d in db.listDanceRules()) {
+                                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(4), 0, dp(4)) }
+                                val tv = TextView(this).apply {
+                                    text = "${d.clipName} [${if (d.enabled) "ON" else "OFF"}]\n${d.genres}"
+                                    textSize = 11f; typeface = Typeface.MONOSPACE
+                                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                                }
+                                row.addView(tv)
+                                row.addView(makeMiniBtn(if (d.enabled) "OFF" else "ON") {
+                                    db.updateDanceRule(d.clipName, d.genres, !d.enabled)
+                                    render()
+                                })
+                                listBox.addView(row)
+                            }
+                        }
+                        "app_suggestions" -> {
+                            listBox.addView(makeMiniBtn("+ Nueva sugerencia") {
+                                val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(8), dp(14), 0) }
+                                val a = EditText(this).apply { hint = "Área (UI, CARPLAY, OBD, IA)" }
+                                val b = EditText(this).apply { hint = "Sugerencia de mejora" }
+                                box.addView(a); box.addView(b)
+                                AlertDialog.Builder(this).setTitle("Nueva sugerencia").setView(box)
+                                    .setPositiveButton("Guardar") { _, _ ->
+                                        if (b.text.isNotBlank()) {
+                                            db.addSuggestion(a.text.toString(), b.text.toString())
+                                            render()
+                                        }
+                                    }.setNegativeButton("Cancelar", null).show()
+                            })
+                            for (s in db.listSuggestions(80)) {
+                                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(4), 0, dp(4)) }
+                                val tv = TextView(this).apply {
+                                    text = "#${s.id} [${s.area} · ${s.status}]\n${s.suggestion}"
+                                    textSize = 11f; typeface = Typeface.MONOSPACE
+                                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                                }
+                                val nextStatus = when (s.status) {
+                                    "NUEVA" -> "VISTA"
+                                    "VISTA" -> "HECHA"
+                                    else -> "NUEVA"
+                                }
+                                row.addView(tv)
+                                row.addView(makeMiniBtn(nextStatus) { db.updateSuggestionStatus(s.id, nextStatus); render() })
+                                row.addView(makeMiniBtn("🗑") { db.deleteSuggestion(s.id); render() })
+                                listBox.addView(row)
+                            }
+                        }
+                    }
+                }
+                2 -> {
+                    val snap = if (service != null) AppStateBridge.buildGeminiContextSnapshot(this, service)
+                    else "Servicio no adjunto."
+                    listBox.addView(makeMiniBtn("📋 Copiar Snapshot") {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("LilyXM7 Snapshot", snap))
+                        Toast.makeText(this, "Snapshot copiado", Toast.LENGTH_SHORT).show()
+                    })
+                    listBox.addView(TextView(this).apply {
+                        text = snap
+                        textSize = 11.5f
+                        typeface = Typeface.MONOSPACE
+                        setTextIsSelectable(true)
+                        setPadding(0, dp(8), 0, 0)
+                    })
+                }
+                3 -> {
+                    val note = AppStateBridge.getAppOverviewNote(this)
+                    val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                    btnRow.addView(makeMiniBtn("✏ Editar Nota") {
+                        val inp = EditText(this).apply { setText(note) }
+                        AlertDialog.Builder(this).setTitle("Editar Nota de la App").setView(inp)
+                            .setPositiveButton("Guardar") { _, _ ->
+                                AppStateBridge.saveAppOverviewNote(this, inp.text.toString())
+                                render()
+                            }.setNegativeButton("Cancelar", null).show()
+                    })
+                    btnRow.addView(makeMiniBtn("↺ Restaurar") {
+                        AppStateBridge.saveAppOverviewNote(this, AppStateBridge.DEFAULT_APP_OVERVIEW_NOTE)
+                        render()
+                    })
+                    listBox.addView(btnRow)
+                    listBox.addView(TextView(this).apply {
+                        text = note
+                        textSize = 11.5f
+                        typeface = Typeface.MONOSPACE
+                        setTextIsSelectable(true)
+                        setPadding(0, dp(8), 0, 0)
+                    })
+                }
+            }
+        }
+
+        render()
+        AlertDialog.Builder(this)
+            .setTitle("🔎 Inspector Estado & SQLite (Bridge IA)")
+            .setView(root)
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
+    private fun showSqliteCrudDialog(initialTab: Int = 0) {
+        val db = svc()?.voiceDb ?: VoiceHistoryDb(this)
+        var currentTab = initialTab // 0=Aprendido, 1=Radio, 2=Datos
+        var learnedFilter: String? = null // null=Todos, "GEMINI", "USER"
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(6))
+        }
+        val tabRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val filterRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        val actionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(4), 0, dp(6))
+        }
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = android.widget.ScrollView(this).apply {
+            addView(listBox)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(290)
+            )
+        }
+
+        lateinit var renderList: () -> Unit
+
+        fun makeTabBtn(label: String, onClick: () -> Unit): Button = Button(this).apply {
+            text = label
+            isAllCaps = false
+            textSize = 11f
+            setOnClickListener { onClick() }
+        }
+
+        val tab0 = makeTabBtn("🧠 Aprendido") { currentTab = 0; renderList() }
+        val tab1 = makeTabBtn("📻 Radio") { currentTab = 1; renderList() }
+        val tab2 = makeTabBtn("🎵 Datos") { currentTab = 2; renderList() }
+        val tab3 = makeTabBtn("💃 Bailes") { currentTab = 3; renderList() }
+        val tab4 = makeTabBtn("📊 Vars") { currentTab = 4; renderList() }
+        tabRow.addView(tab0, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        tabRow.addView(tab1, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f))
+        tabRow.addView(tab2, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f))
+        tabRow.addView(tab3, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f))
+        tabRow.addView(tab4, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f))
+
+        val fAll = makeTabBtn("Todos") { learnedFilter = null; renderList() }
+        val fGem = makeTabBtn("Gemini") { learnedFilter = "GEMINI"; renderList() }
+        val fUsr = makeTabBtn("Usuario") { learnedFilter = "USER"; renderList() }
+        filterRow.addView(fAll, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        filterRow.addView(fGem, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        filterRow.addView(fUsr, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        fun openEditor(
+            title: String,
+            label1: String, val1: String,
+            label2: String, val2: String,
+            onSave: (String, String) -> Unit,
+            onDelete: (() -> Unit)? = null
+        ) {
+            val edBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(10), dp(16), dp(6))
+            }
+            val l1 = TextView(this).apply { text = label1; textSize = 11.5f; setTypeface(null, Typeface.BOLD) }
+            val e1 = EditText(this).apply { setText(val1) }
+            val l2 = TextView(this).apply { text = label2; textSize = 11.5f; setTypeface(null, Typeface.BOLD) }
+            val e2 = EditText(this).apply { setText(val2) }
+            edBox.addView(l1); edBox.addView(e1); edBox.addView(l2); edBox.addView(e2)
+
+            val b = AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(edBox)
+                .setPositiveButton("Guardar") { _, _ ->
+                    onSave(e1.text.toString(), e2.text.toString())
+                    renderList()
+                }
+                .setNeutralButton("Cancelar", null)
+            if (onDelete != null) {
+                b.setNegativeButton("Borrar") { _, _ ->
+                    onDelete()
+                    renderList()
+                }
+            }
+            b.show()
+        }
+
+        val btnAdd = makeTabBtn("+ Agregar") {
+            when (currentTab) {
+                0 -> openEditor("Nueva regla", "Cuando diga:", "", "Respuesta:", "", onSave = { a, b ->
+                    val norm = normalize(a)
+                    if (norm.isNotBlank() && b.isNotBlank()) db.saveVoiceRule(a, norm, b, "USER")
+                })
+                1 -> openEditor("Nueva frase radio", "Categoría (INTRO o DROP):", "DROP", "Frase (usa {title}):", "", onSave = { a, b ->
+                    if (b.isNotBlank()) db.saveRadioPhrase(a, b)
+                })
+                2 -> openEditor("Nuevo dato de canción", "Canción:", "", "Dato:", "", onSave = { a, b ->
+                    if (a.isNotBlank() && b.isNotBlank()) db.saveTrackFact(a, b)
+                })
+                else -> {
+                    val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+                    val key = prefs.getString("gemini_api_key", "")?.trim().orEmpty()
+                    if (key.isEmpty()) {
+                        Toast.makeText(this, "Falta tu token en el botón IA", Toast.LENGTH_SHORT).show()
+                        return@makeTabBtn
+                    }
+                    val model = prefs.getString("gemini_model", GeminiClient.DEFAULT_MODEL)?.trim().orEmpty()
+                        .ifEmpty { GeminiClient.DEFAULT_MODEL }
+                    val clipsTxt = db.listDanceRules().joinToString(", ") { "${it.clipName}(${it.genres})" }
+                    val p = "Clasifica los clips de baile ($clipsTxt) por géneros musicales (rock,pop,edm,cumbia,latin,hiphop,chill) " +
+                        "y di cuáles habilitar (1) o deshabilitar (0). Formato exacto 1 línea por clip: clip => generos_csv => 1_o_0"
+                    Toast.makeText(this, "Etiquetando bailes con $model...", Toast.LENGTH_SHORT).show()
+                    GeminiClient.askDetailed(key, p, model) { out, err ->
+                        mainHandler.post {
+                            if (!out.isNullOrBlank()) {
+                                var upd = 0
+                                out.lines().forEach { l ->
+                                    val pts = l.split("=>")
+                                    if (pts.size >= 3) {
+                                        val cName = pts[0].trim().lowercase(Locale.ROOT)
+                                        val gen = pts[1].trim().lowercase(Locale.ROOT)
+                                        val en = pts[2].trim().startsWith("1")
+                                        if (cName.startsWith("dance")) {
+                                            db.updateDanceRule(cName, gen, en)
+                                            upd++
+                                        }
+                                    }
+                                }
+                                Toast.makeText(this, "Bailes actualizados por IA: $upd", Toast.LENGTH_SHORT).show()
+                                renderList()
+                            } else {
+                                Toast.makeText(this, "Error Gemini: ${err ?: "error"}", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val btnInject = makeTabBtn("⚡ Inyectar IA") {
+            showInjectKnowledgeDialog { renderList() }
+        }
+        val btnBackup = makeTabBtn("💾 Respaldo .db") {
+            val f = db.exportFullSqliteBackup(this)
+            Toast.makeText(this, "SQLite respaldada:\n${f.absolutePath}", Toast.LENGTH_LONG).show()
+        }
+        actionsRow.addView(btnAdd, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        actionsRow.addView(btnInject, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.15f))
+        actionsRow.addView(btnBackup, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.15f))
+
+        renderList = {
+            filterRow.visibility = if (currentTab == 0) View.VISIBLE else View.GONE
+            btnAdd.text = if (currentTab == 3) "🤖 Etiquetar IA" else "+ Agregar"
+            listBox.removeAllViews()
+            when (currentTab) {
+                0 -> {
+                    val items = db.listVoiceRules(learnedFilter)
+                    if (items.isEmpty()) {
+                        listBox.addView(TextView(this).apply { text = "Sin registros todavía."; setPadding(dp(8), dp(12), dp(8), dp(12)) })
+                    } else {
+                        for (item in items) {
+                            val parsed = GeminiResponseParser.parse(item.replyText)
+                            val cmdSummary = if (parsed.tags.isNotEmpty()) {
+                                "\n⚡ Acciones: ${parsed.tags.joinToString(", ") { "[$it]" }}"
+                            } else {
+                                ""
+                            }
+                            val rowTv = TextView(this).apply {
+                                text = "[${item.source}] \"${item.triggerRaw}\"\n→ ${parsed.cleanReply.ifBlank { "(solo acción)" }}$cmdSummary"
+                                textSize = 12f
+                                setPadding(dp(8), dp(8), dp(8), dp(8))
+                                setOnClickListener {
+                                    openEditor(
+                                        "Editar regla (${item.source})",
+                                        "Cuando diga:", item.triggerRaw,
+                                        "Respuesta:", item.replyText,
+                                        onSave = { a, b -> db.updateVoiceRule(item.id, a, normalize(a), b) },
+                                        onDelete = { db.deleteVoiceRule(item.id) }
+                                    )
+                                }
+                            }
+                            listBox.addView(rowTv)
+                        }
+                    }
+                }
+                1 -> {
+                    val items = db.listRadioPhrases()
+                    if (items.isEmpty()) {
+                        listBox.addView(TextView(this).apply { text = "Sin frases de radio."; setPadding(dp(8), dp(12), dp(8), dp(12)) })
+                    } else {
+                        for (item in items) {
+                            val rowTv = TextView(this).apply {
+                                text = "[${item.category}] ${item.phrase}"
+                                textSize = 12f
+                                setPadding(dp(8), dp(8), dp(8), dp(8))
+                                setOnClickListener {
+                                    openEditor(
+                                        "Editar frase de radio",
+                                        "Categoría (INTRO / DROP):", item.category,
+                                        "Frase:", item.phrase,
+                                        onSave = { a, b -> db.updateRadioPhrase(item.id, a, b) },
+                                        onDelete = { db.deleteRadioPhrase(item.id) }
+                                    )
+                                }
+                            }
+                            listBox.addView(rowTv)
+                        }
+                    }
+                }
+                2 -> {
+                    val items = db.listTrackFacts()
+                    if (items.isEmpty()) {
+                        listBox.addView(TextView(this).apply { text = "Sin datos de canciones guardados aún."; setPadding(dp(8), dp(12), dp(8), dp(12)) })
+                    } else {
+                        for (item in items) {
+                            val rowTv = TextView(this).apply {
+                                text = "🎵 ${item.trackTitle}\n${item.factText}"
+                                textSize = 12f
+                                setPadding(dp(8), dp(8), dp(8), dp(8))
+                                setOnClickListener {
+                                    openEditor(
+                                        "Editar dato de canción",
+                                        "Canción:", item.trackTitle,
+                                        "Dato:", item.factText,
+                                        onSave = { a, b -> db.updateTrackFact(item.id, a, b) },
+                                        onDelete = { db.deleteTrackFact(item.id) }
+                                    )
+                                }
+                            }
+                            listBox.addView(rowTv)
+                        }
+                    }
+                }
+                3 -> {
+                    val items = db.listDanceRules()
+                    if (items.isEmpty()) {
+                        listBox.addView(TextView(this).apply { text = "Sin reglas de baile."; setPadding(dp(8), dp(12), dp(8), dp(12)) })
+                    } else {
+                        for (item in items) {
+                            val st = if (item.enabled) "✅ ACTIVO" else "⛔ DESACTIVADO"
+                            val rowTv = TextView(this).apply {
+                                text = "💃 ${item.clipName} [$st]\nGéneros: ${item.genres}"
+                                textSize = 12f
+                                setPadding(dp(8), dp(8), dp(8), dp(8))
+                                setOnClickListener {
+                                    openEditor(
+                                        "Editar baile: ${item.clipName}",
+                                        "Géneros (csv):", item.genres,
+                                        "Activo (1 = sí, 0 = no):", if (item.enabled) "1" else "0",
+                                        onSave = { g, en -> db.updateDanceRule(item.clipName, g, en.trim() != "0") }
+                                    )
+                                }
+                            }
+                            listBox.addView(rowTv)
+                        }
+                    }
+                }
+                else -> {
+                    val service = svc()
+                    val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+                    val lastGem = prefs.getString("last_gemini_summary", "")?.ifBlank { "ninguna todavía" } ?: "ninguna"
+                    val recentAct = service?.getRecentActionsContext(8) ?: "ninguna"
+                    listBox.addView(TextView(this).apply {
+                        text = "⚡ Última acción Gemini:\n$lastGem\n\n🕒 Acciones recientes:\n$recentAct"
+                        textSize = 11.5f
+                        typeface = Typeface.MONOSPACE
+                        setPadding(dp(8), dp(6), dp(8), dp(8))
+                    })
+                    listBox.addView(makeTabBtn("🔎 Abrir Inspector Completo") {
+                        showStateAndDbInspectorDialog()
+                    })
+                    for (v in AppStateBridge.collectLiveVariables(this, service)) {
+                        listBox.addView(TextView(this).apply {
+                            text = "• ${v.key} = ${v.value}"
+                            textSize = 11.5f
+                            typeface = Typeface.MONOSPACE
+                            setPadding(dp(8), dp(3), dp(8), dp(3))
+                        })
+                    }
+                }
+            }
+        }
+
+        root.addView(tabRow)
+        root.addView(filterRow)
+        root.addView(actionsRow)
+        root.addView(scroll)
+        renderList()
+
+        AlertDialog.Builder(this)
+            .setTitle("Base SQLite · CRUD (toca para editar)")
+            .setView(root)
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
+    private fun showInjectKnowledgeDialog(onDone: (() -> Unit)? = null) {
+        val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+        val key = prefs.getString("gemini_api_key", "")?.trim().orEmpty()
+        if (key.isEmpty()) {
+            Toast.makeText(this, "Configura primero tu token en el botón IA", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val model = prefs.getString("gemini_model", GeminiClient.DEFAULT_MODEL)?.trim().orEmpty()
+            .ifEmpty { GeminiClient.DEFAULT_MODEL }
+
+        val input = EditText(this).apply {
+            hint = "Tema opcional (ej: carros, rock, albures suaves, Vitara)"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("⚡ Inyectar conocimiento con $model")
+            .setMessage("Alice le pedirá a Gemini 8 frases y respuestas nuevas para guardarlas en SQLite.")
+            .setView(input)
+            .setPositiveButton("Inyectar") { _, _ ->
+                val topic = input.text.toString().trim().ifEmpty { "música, manejo, tráfico, Vitara y cotorreo entre amigas" }
+                Toast.makeText(this, "Inyectando conocimiento con $model...", Toast.LENGTH_SHORT).show()
+                val prompt = "Genera 8 pares variados de frases que diría Lily sobre: $topic, y tu respuesta corta como Alice " +
+                    "(alma atrapada en Android, mexicana, pícara, medio grosera de compas). " +
+                    "Formato estricto (8 líneas, sin numerar ni markdown): frase => respuesta"
+                GeminiClient.askDetailed(key, prompt, model) { out, err ->
+                    mainHandler.post {
+                        val service = svc()
+                        val db = service?.voiceDb ?: VoiceHistoryDb(this)
+                        if (!out.isNullOrBlank()) {
+                            var count = 0
+                            out.lines().forEach { line ->
+                                val parts = line.split("=>", limit = 2)
+                                if (parts.size == 2) {
+                                    val q = parts[0].trim(' ', '-', '*', '"', '\'')
+                                    val a = parts[1].trim(' ', '"', '\'')
+                                    val qNorm = normalize(q)
+                                    if (qNorm.isNotBlank() && a.isNotBlank()) {
+                                        db.saveVoiceRule(q, qNorm, a, source = "GEMINI_INJECT")
+                                        count++
+                                    }
+                                }
+                            }
+                            service?.logEvent("Inyección IA ($model): +$count frases sobre '$topic'")
+                            Toast.makeText(this, "¡Inyectadas $count frases nuevas a SQLite!", Toast.LENGTH_LONG).show()
+                            onDone?.invoke()
+                        } else {
+                            val errText = err ?: "error desconocido"
+                            service?.logEvent("Inyección IA ERROR ($model): $errText")
+                            service?.speak(spokenErrorForGemini(errText))
+                            Toast.makeText(this, "Error Gemini: $errText", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun showAllMischiefActionsDialog() {
+        val actions = BotMischiefEngine.allActions
+        val labels = actions.map { "#${it.id + 1} · ${it.title}" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("100 acciones de la bot")
+            .setItems(labels) { _, which ->
+                svc()?.triggerMischief(actions[which])
+            }
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
+    private fun showVoiceHistoryDialog() {
+        val db = svc()?.voiceDb ?: VoiceHistoryDb(this)
+        val entries = db.recent(60)
+        val fmt = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
+
+        val bodyText = if (entries.isEmpty()) {
+            "Aún no hay frases guardadas en SQLite. Usa 🎙 HABLAR para registrar."
+        } else {
+            entries.joinToString("\n\n") { e ->
+                val tag = if (e.resolved) "✅ ${e.source}" else "⚠ ${e.source}"
+                "[${fmt.format(Date(e.timestampMs))}] $tag\nTú: ${e.userText}\nBot: ${e.botReply}"
+            }
+        }
+
+        val tv = TextView(this).apply {
+            text = bodyText
+            textSize = 11.5f
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setTextIsSelectable(true)
+        }
+        val scroll = android.widget.ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(360)
+            )
+            addView(tv)
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Historial SQLite (${db.totalCount()} registros)")
+            .setView(scroll)
+            .setPositiveButton("📤 Exportar CSV") { _, _ ->
+                runCatching {
+                    val file = db.exportCsvFile(this)
+                    Toast.makeText(this, "Exportado: ${file.absolutePath}", Toast.LENGTH_LONG).show()
+                    val share = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/csv"
+                        putExtra(Intent.EXTRA_SUBJECT, "Historial de voz LilyXM7")
+                        putExtra(Intent.EXTRA_TEXT, db.exportCsvString())
+                    }
+                    startActivity(Intent.createChooser(share, "Exportar historial CSV"))
+                }.onFailure {
+                    Toast.makeText(this, "Error exportando: ${it.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
+    private fun showTracksCatalogDialog() {
+        val service = svc()
+        val tracks = service?.availableTracks ?: emptyList()
+        if (tracks.isEmpty()) {
+            Toast.makeText(this, "Sin rolas todavía (conecta CarPlay).", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val bgHex = if (isDark) "#131024" else "#F7F5FF"
+        val cardHex = if (isDark) "#1B1633" else "#FFFFFF"
+        val textHex = if (isDark) "#F0EDFF" else "#19142C"
+        val mutedHex = if (isDark) "#9C92BD" else "#5D547A"
+        val cyanHex = if (isDark) "#39E5B6" else "#0A9C6D"
+        val goldHex = if (isDark) "#FFD166" else "#D97706"
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor(bgHex))
+            setPadding(dp(14), dp(14), dp(14), dp(10))
+        }
+
+        val searchBox = EditText(this).apply {
+            hint = "Buscar rola o género..."
+            setTextColor(Color.parseColor(textHex))
+            setHintTextColor(Color.parseColor(mutedHex))
+            textSize = 13f
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        root.addView(searchBox)
+
+        var activeTab = 0 // 0=Todas, 1=Top, 2=Favoritas, 3=Géneros
+        val tabRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(6), 0, dp(8))
+        }
+        val tabLabels = listOf("Todas", "🔥 Top", "★ Favs", "🎸 Géneros")
+        val tabButtons = mutableListOf<Button>()
+
+        val listContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = android.widget.ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(360)
+            )
+            addView(listContainer)
+        }
+
+        var dialogRef: AlertDialog? = null
+
+        fun refreshTabsStyle() {
+            tabButtons.forEachIndexed { idx, btn ->
+                val sel = idx == activeTab
+                btn.setTextColor(Color.parseColor(if (sel) "#0E0B1A" else textHex))
+                btn.setBackgroundColor(Color.parseColor(if (sel) cyanHex else cardHex))
+            }
+        }
+
+        fun renderList() {
+            listContainer.removeAllViews()
+            val q = searchBox.text.toString().trim().lowercase()
+            val counts = service?.getPlayCountsMap() ?: emptyMap()
+            val favs = service?.getFavoriteTitles() ?: emptySet()
+            val currentTitle = service?.currentSongTitle.orEmpty()
+
+            val filtered = tracks.filter { t ->
+                q.isEmpty() || t.title.lowercase().contains(q) || t.genre.lowercase().contains(q)
+            }
+
+            fun addTrackRow(t: CarplayTrack) {
+                val plays = counts[t.title] ?: 0
+                val isFav = favs.contains(t.title)
+                val isCurrent = t.title.equals(currentTitle, ignoreCase = true)
+
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundColor(Color.parseColor(cardHex))
+                    setPadding(dp(10), dp(8), dp(8), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(5) }
+                    setOnClickListener {
+                        service?.carplayServer?.sendCommand("PLAY_INDEX:${t.pos}")
+                        dialogRef?.dismiss()
+                    }
+                }
+
+                val infoCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val titleTv = TextView(this).apply {
+                    text = if (isCurrent) "▶ ${t.title}" else t.title
+                    textSize = 13f
+                    setTypeface(null, if (isCurrent) Typeface.BOLD else Typeface.NORMAL)
+                    setTextColor(Color.parseColor(if (isCurrent) cyanHex else textHex))
+                    maxLines = 1
+                }
+                val genreLabel = t.genre.ifBlank { "Sin género" }
+                val subTv = TextView(this).apply {
+                    text = "$genreLabel  ·  ▶ $plays"
+                    textSize = 10.5f
+                    setTextColor(Color.parseColor(mutedHex))
+                }
+                infoCol.addView(titleTv)
+                infoCol.addView(subTv)
+
+                val favBtn = TextView(this).apply {
+                    text = if (isFav) "★" else "☆"
+                    textSize = 20f
+                    setPadding(dp(10), dp(4), dp(6), dp(4))
+                    setTextColor(Color.parseColor(if (isFav) goldHex else mutedHex))
+                    setOnClickListener {
+                        service?.toggleFavorite(t.title)
+                        renderList()
+                    }
+                }
+
+                row.addView(infoCol)
+                row.addView(favBtn)
+                listContainer.addView(row)
+            }
+
+            when (activeTab) {
+                0 -> { // Todas
+                    if (filtered.isEmpty()) {
+                        listContainer.addView(TextView(this).apply {
+                            text = "Sin coincidencias."
+                            setTextColor(Color.parseColor(mutedHex))
+                            setPadding(dp(8), dp(12), dp(8), dp(12))
+                        })
+                    } else {
+                        filtered.forEach { addTrackRow(it) }
+                    }
+                }
+                1 -> { // Top más escuchadas
+                    val sorted = filtered.sortedWith(
+                        compareByDescending<CarplayTrack> { counts[it.title] ?: 0 }.thenBy { it.pos }
+                    )
+                    sorted.forEach { addTrackRow(it) }
+                }
+                2 -> { // Favoritas
+                    val favList = filtered.filter { favs.contains(it.title) }
+                    if (favList.isEmpty()) {
+                        listContainer.addView(TextView(this).apply {
+                            text = "Aún no tienes favoritas. Toca ☆ en cualquier rola."
+                            setTextColor(Color.parseColor(mutedHex))
+                            setPadding(dp(8), dp(12), dp(8), dp(12))
+                        })
+                    } else {
+                        favList.forEach { addTrackRow(it) }
+                    }
+                }
+                3 -> { // Agrupadas por género
+                    val groups = filtered.groupBy { it.genre.ifBlank { "Sin género" } }
+                        .toSortedMap(String.CASE_INSENSITIVE_ORDER)
+                    if (groups.isEmpty()) {
+                        listContainer.addView(TextView(this).apply {
+                            text = "Sin géneros disponibles."
+                            setTextColor(Color.parseColor(mutedHex))
+                            setPadding(dp(8), dp(12), dp(8), dp(12))
+                        })
+                    } else {
+                        groups.forEach { (genre, items) ->
+                            val hdr = TextView(this).apply {
+                                text = "${genre.uppercase()} (${items.size})"
+                                textSize = 11.5f
+                                setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                                setTextColor(Color.parseColor(cyanHex))
+                                setPadding(dp(4), dp(10), dp(4), dp(4))
+                            }
+                            listContainer.addView(hdr)
+                            items.forEach { addTrackRow(it) }
+                        }
+                    }
+                }
+            }
+        }
+
+        tabLabels.forEachIndexed { idx, label ->
+            val btn = Button(this).apply {
+                text = label
+                textSize = 10.5f
+                isAllCaps = false
+                setPadding(dp(6), dp(4), dp(6), dp(4))
+                layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                    if (idx < tabLabels.lastIndex) marginEnd = dp(4)
+                }
+                setOnClickListener {
+                    activeTab = idx
+                    refreshTabsStyle()
+                    renderList()
+                }
+            }
+            tabButtons.add(btn)
+            tabRow.addView(btn)
+        }
+
+        searchBox.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { renderList() }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
+
+        root.addView(tabRow)
+        root.addView(scroll)
+
+        refreshTabsStyle()
+        renderList()
+
+        dialogRef = AlertDialog.Builder(this)
+            .setTitle("Biblioteca en cabina (${tracks.size} rolas)")
+            .setView(root)
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
+    private fun showVoicePopup(title: String, body: String, confirmTrack: CarplayTrack?) {
+        voicePopup?.dismiss()
+        if (confirmTrack == null && ::fallingDialogueView.isInitialized) {
+            fallingDialogueView.setDarkMode(isDark)
+            fallingDialogueView.showDialogue(title, body)
+            return
+        }
+        val bgHex = if (isDark) "#0B0914" else "#F6F3FF"
+        val barHex = if (isDark) "#17132B" else "#E9E3FF"
+        val borderHex = if (isDark) "#39E5B6" else "#0A9C6D"
+        val textHex = if (isDark) "#E9E4FF" else "#19142C"
+        val accentHex = if (isDark) "#FF2A6D" else "#D91B5C"
+        val promptHex = if (isDark) "#39E5B6" else "#0A9C6D"
+
+        val termBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor(bgHex))
+                setStroke(dp(2), Color.parseColor(borderHex))
+                cornerRadius = dp(10).toFloat()
+            }
+        }
+
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor(barHex))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        val dots = TextView(this).apply {
+            text = "● ● ●  "
+            textSize = 11f
+            setTextColor(Color.parseColor(accentHex))
+        }
+        val cmdTitle = TextView(this).apply {
+            text = "lily@vitara:~$ ${title.lowercase(Locale.ROOT)}"
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+            setTextColor(Color.parseColor(promptHex))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        topBar.addView(dots)
+        topBar.addView(cmdTitle)
+        termBox.addView(topBar)
+
+        val fullText = "> $body"
+        val tv = TextView(this).apply {
+            text = "> ▌"
+            textSize = 14.5f
+            typeface = Typeface.MONOSPACE
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            setTextColor(Color.parseColor(textHex))
+        }
+        termBox.addView(tv)
+
+        val btnBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(dp(12), dp(4), dp(12), dp(12))
+        }
+
+        val dlg = AlertDialog.Builder(this)
+            .setView(termBox)
+            .create()
+        dlg.window?.setBackgroundDrawableResource(android.R.color.transparent)
+
+        fun makeTermBtn(label: String, strokeHex: String, onClick: () -> Unit): Button {
+            return Button(this).apply {
+                text = "[ $label ]"
+                textSize = 12f
+                typeface = Typeface.MONOSPACE
+                isAllCaps = false
+                setTextColor(Color.parseColor(strokeHex))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor(barHex))
+                    setStroke(dp(1), Color.parseColor(strokeHex))
+                    cornerRadius = dp(6).toFloat()
+                }
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                setOnClickListener {
+                    dlg.dismiss()
+                    onClick()
+                }
+            }
+        }
+
+        if (confirmTrack != null) {
+            val noBtn = makeTermBtn("NO", accentHex) { pendingTrackConfirm = null }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(8) }
+            }
+            val yesBtn = makeTermBtn("SÍ, PONLA", promptHex) {
+                pendingTrackConfirm = null
+                svc()?.carplayServer?.sendCommand("PLAY_INDEX:${confirmTrack.pos}")
+            }
+            btnBar.addView(noBtn)
+            btnBar.addView(yesBtn)
+        } else {
+            btnBar.addView(makeTermBtn("OK", promptHex) {})
+        }
+        termBox.addView(btnBar)
+
+        voicePopup = dlg
+        dlg.show()
+
+        // Efecto typewriter progresivo en terminal
+        var charIdx = 2
+        val typeRunnable = object : Runnable {
+            override fun run() {
+                if (!dlg.isShowing) return
+                if (charIdx <= fullText.length) {
+                    val cursor = if (charIdx < fullText.length) "▌" else ""
+                    tv.text = fullText.substring(0, charIdx) + cursor
+                    charIdx += 2
+                    mainHandler.postDelayed(this, 18L)
+                } else {
+                    tv.text = fullText
+                }
+            }
+        }
+        mainHandler.post(typeRunnable)
+
+        if (confirmTrack == null) {
+            mainHandler.postDelayed({
+                if (voicePopup === dlg && dlg.isShowing) dlg.dismiss()
+            }, 4200)
+        }
+    }
+
+    private fun findTrackMatch(query: String, tracks: List<CarplayTrack>): CarplayTrack? {
+        if (query.isBlank() || tracks.isEmpty()) return null
+        val q = normalize(query)
+        return tracks.firstOrNull { normalize(it.title).contains(q) }
+            ?: tracks.firstOrNull { track ->
+                val words = q.split(" ").filter { it.length >= 3 }
+                words.isNotEmpty() && words.all { normalize(track.title).contains(it) }
+            }
+    }
+
+    private fun makePillButton(label: String, onClick: (View) -> Unit): Button = Button(this).apply {
+        text = label
+        isAllCaps = false
+        textSize = 11f
+        setTypeface(null, Typeface.BOLD)
+        minHeight = 0
+        minimumHeight = 0
+        minWidth = 0
+        minimumWidth = 0
+        setPadding(dp(12), dp(6), dp(12), dp(6))
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        setOnClickListener(onClick)
+    }
+
+    private fun makeActionButton(label: String, onClick: (View) -> Unit): Button = Button(this).apply {
+        text = label
+        isAllCaps = false
+        textSize = 12f
+        letterSpacing = 0.04f
+        setTypeface(null, Typeface.BOLD)
+        setPadding(dp(8), dp(12), dp(8), dp(12))
+        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        setOnClickListener(onClick)
+    }
+
+    private fun makeStatCol(initial: String): TextView = TextView(this).apply {
+        text = initial
+        textSize = 14f
+        gravity = Gravity.CENTER
+        setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+    }
+
+    private fun animateTap(view: View) {
+        view.animate()
+            .scaleX(0.95f)
+            .scaleY(0.95f)
+            .setDuration(70)
+            .setInterpolator(DecelerateInterpolator())
+            .withEndAction {
+                view.animate().scaleX(1f).scaleY(1f).setDuration(110).start()
+            }
+            .start()
+    }
+
+    private fun copyLogsToClipboard() {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("LilyXM7 Logs", logText.text.toString()))
+        Toast.makeText(this, "Logs copiados al portapapeles", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun styleCard(view: View, fillHex: String, borderHex: String, radiusDp: Int = 0) {
+        val d = TerminalBorderDrawable(Color.parseColor(fillHex), Color.parseColor(borderHex), dp(1).toFloat())
+        traceableBorders.add(d)
+        view.background = d
+    }
+
+    private fun styleButton(btn: Button, fillHex: String, strokeHex: String, textHex: String, radiusDp: Int = 0) {
+        val shape = TerminalBorderDrawable(Color.parseColor(fillHex), Color.parseColor(strokeHex), dp(1).toFloat())
+        traceableBorders.add(shape)
+        val rippleColor = ColorStateList.valueOf(Color.parseColor(strokeHex))
+        btn.background = RippleDrawable(rippleColor, shape, null)
+        btn.setTextColor(Color.parseColor(textHex))
+        btn.typeface = Typeface.MONOSPACE
+    }
+
+    private fun applyAsciiColorPalette() {
+        if (!::invaderSkullView.isInitialized) return
+        when (asciiColorIdx) {
+            1 -> invaderSkullView.setCustomPalette(if (isDark) "#00FF41" else "#007F24", if (isDark) "#008F11" else "#00A82D", isDark)
+            2 -> invaderSkullView.setCustomPalette(if (isDark) "#FF2A6D" else "#B80D48", if (isDark) "#8A2BE2" else "#9333EA", isDark)
+            3 -> invaderSkullView.setCustomPalette(if (isDark) "#2DE2E6" else "#007B8A", if (isDark) "#0575E6" else "#0097A7", isDark)
+            4 -> invaderSkullView.setCustomPalette(if (isDark) "#FFB000" else "#A66300", if (isDark) "#9E6A03" else "#C98A00", isDark)
+            else -> invaderSkullView.setCustomPalette(null, null, isDark)
+        }
+    }
+
+    private fun stylePromptModeButton() {
+        if (!::btnPromptMode.isInitialized) return
+        val cardAlt = if (isDark) "#1C1638" else "#EAE4F8"
+        val border = if (isDark) "#2C244F" else "#CFC6E6"
+        val text = if (isDark) "#F0EDFF" else "#19142C"
+        val gold = if (isDark) "#FFB000" else "#A66300"
+        if (promptModeEnabled) {
+            styleButton(btnPromptMode, cardAlt, gold, gold, 0)
+        } else {
+            styleButton(btnPromptMode, cardAlt, border, text, 0)
+        }
+    }
+
+    private fun applyTheme() {
+        traceableBorders.clear()
+        val bg = if (isDark) "#0D0A1A" else "#F2EFFA"
+        val card = if (isDark) "#141028" else "#FFFFFF"
+        val cardAlt = if (isDark) "#1C1638" else "#EAE4F8"
+        val border = if (isDark) "#2C244F" else "#CFC6E6"
+        val text = if (isDark) "#F0EDFF" else "#19142C"
+        val cyan = if (isDark) "#2DE2E6" else "#0097A7"
+        val magenta = if (isDark) "#A82D6C" else "#8F265C"
+        val gold = if (isDark) "#F9C80E" else "#C98A00"
+
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.parseColor(bg)
+        WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = !isDark
+
+        rootFrame.setBackgroundColor(Color.parseColor(bg))
+        scrollView.setBackgroundColor(Color.TRANSPARENT)
+        rootLayout.setBackgroundColor(Color.TRANSPARENT)
+        applyCoverTint()
+        asciiBackdrop.setThemeDark(isDark)
+        titleText.setTextColor(Color.parseColor(cyan))
+        statusPill.setTextColor(Color.parseColor(text))
+        carplayStatusText.setTextColor(Color.parseColor(cyan))
+        nowPlayingText.setTextColor(Color.parseColor(text))
+        timelineLabel.setTextColor(Color.parseColor(cyan))
+        volumeLabel.setTextColor(Color.parseColor(cyan))
+        if (::musicVisualizer.isInitialized) musicVisualizer.setThemeDark(isDark)
+        if (::cyberHudView.isInitialized) cyberHudView.setThemeDark(isDark)
+        thresholdText.setTextColor(Color.parseColor(text))
+        rpmText.setTextColor(Color.parseColor(text))
+        speedText.setTextColor(Color.parseColor(text))
+        voltText.setTextColor(Color.parseColor(text))
+        logTitleText.setTextColor(Color.parseColor(cyan))
+        logText.setTextColor(Color.parseColor(text))
+        btnTheme.text = if (isDark) "☀ LIGHT" else "☾ DARK"
+
+        styleCard(statusPill, cardAlt, border, 0)
+        styleCard(tempCard, card, border, 0)
+        styleCard(statsCard, card, border, 0)
+        carplayCard.background = null
+        styleCard(sliderCard, card, border, 0)
+        styleCard(logCard, card, border, 0)
+
+        if (::invaderSkullView.isInitialized) {
+            applyAsciiColorPalette()
+            invaderOverlay.background = null
+            invaderSpeechText.setTextColor(Color.parseColor(text))
+            asciiDensityLabel.setTextColor(Color.parseColor(cyan))
+            val tColor = if (previewTalking) cyan else border
+            val tText = if (previewTalking) cyan else text
+            styleButton(btnToggleTalkPreview, cardAlt, tColor, tText, 0)
+            styleButton(btnAsciiDensityDown, cardAlt, border, text, 0)
+            styleButton(btnAsciiDensityUp, cardAlt, border, text, 0)
+            styleButton(btnAsciiColor, cardAlt, magenta, magenta, 0)
+            styleButton(btnAsciiZoom, cardAlt, cyan, cyan, 0)
+            styleButton(btnSendAvatarToCarplay, cardAlt, cyan, cyan, 0)
+            styleButton(btnPullAvatarToScanner, cardAlt, magenta, magenta, 0)
+        }
+        styleButton(btnAvatarCtrl, cardAlt, magenta, magenta, 0)
+        styleButton(btnConfig, cardAlt, cyan, cyan, 0)
+        styleButton(btnGeminiKey, cardAlt, gold, gold, 0)
+        styleButton(btnDb, cardAlt, magenta, magenta, 0)
+        stylePromptModeButton()
+        styleButton(btnLab, cardAlt, cyan, cyan, 0)
+        btnTheme.text = if (isDark) "☀" else "☾"
+        styleButton(btnTheme, cardAlt, border, text, 0)
+        styleButton(btnMute, cardAlt, border, text, 0)
+        styleButton(btnCopyLogs, cardAlt, cyan, cyan, 0)
+        val playerBtnText = if (isDark) "#FFFFFF" else "#19142C"
+        val playerBtnBorder = if (isDark) "#FFFFFF" else "#5D547A"
+        val playerBtnFill = if (isDark) "#22FFFFFF" else "#FFFFFF"
+        styleButton(btnPrev, playerBtnFill, playerBtnBorder, playerBtnText, 0)
+        styleButton(btnTogglePlay, playerBtnFill, playerBtnBorder, playerBtnText, 0)
+        styleButton(btnNext, playerBtnFill, playerBtnBorder, playerBtnText, 0)
+        styleButton(btnTracks, playerBtnFill, playerBtnBorder, playerBtnText, 0)
+        styleButton(btnFact, playerBtnFill, playerBtnBorder, playerBtnText, 0)
+        styleButton(btnMic, playerBtnFill, playerBtnBorder, playerBtnText, 0)
+        styleButton(btnConnect, cardAlt, cyan, cyan, 10)
+        styleButton(btnDisconnect, cardAlt, magenta, magenta, 10)
+        styleButton(btnSim, cardAlt, gold, gold, 10)
+        styleButton(btnTestVoice, cardAlt, cyan, text, 10)
+        styleButton(btnStopBg, cardAlt, magenta, magenta, 10)
+    }
+
+    private fun setAppTheme(dark: Boolean, announce: Boolean) {
+        isDark = dark
+        savePref { putBoolean("dark_mode", isDark) }
+        applyTheme()
+        svc()?.recordRecentAction("Tema -> ${if (isDark) "Oscuro" else "Claro"}")
+        svc()?.notifyThemeChanged(isDark)
+        if (announce) {
+            svc()?.speak(if (isDark) "Modo oscuro activado." else "Modo claro activado.")
+        }
+    }
+
+    private fun savePref(block: android.content.SharedPreferences.Editor.() -> Unit) {
+        getSharedPreferences("lilyxm7", Context.MODE_PRIVATE).edit().apply(block).commit()
+    }
+
+    private fun populateVoiceSpinner() {
+        val labels = if (spanishVoices.isEmpty()) {
+            listOf("Voz del sistema por defecto")
+        } else {
+            spanishVoices.mapIndexed { idx, v -> "${idx + 1}. ${v.name} (${v.locale.country})" }
+        }
+        suppressSpinnerEvent = true
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels)
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        voiceSpinner.adapter = adapter
+        if (currentVoiceIdx in spanishVoices.indices) {
+            voiceSpinner.setSelection(currentVoiceIdx, false)
+        }
+        suppressSpinnerEvent = false
+    }
+
+    private fun animateTempColor(targetColor: Int) {
+        if (targetColor == currentTempColor) return
+        val anim = ValueAnimator.ofArgb(currentTempColor, targetColor).apply {
+            duration = 260
+            addUpdateListener { va ->
+                val col = va.animatedValue as Int
+                tempText.setTextColor(col)
+                zoneText.setTextColor(col)
+            }
+        }
+        currentTempColor = targetColor
+        anim.start()
+    }
+
+    private fun connectFirstUsb() {
+        val list = usbManager.deviceList.values.toList()
+        if (list.isEmpty()) return
+        val dev = list.firstOrNull { it.vendorId == 0x0403 } ?: list.first()
+        if (usbManager.hasPermission(dev)) {
+            svc()?.startUsb(dev)
+        } else {
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+            val permIntent = Intent(ACTION_USB_PERMISSION).setPackage(packageName)
+            val pi = PendingIntent.getBroadcast(this, 0, permIntent, flags)
+            usbManager.requestPermission(dev, pi)
+        }
+    }
+
+    private fun registerUsbReceivers() {
+        val filter = IntentFilter().apply {
+            addAction(ACTION_USB_PERMISSION)
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(usbReceiver, filter, RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(usbReceiver, filter)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getUsbDevice(intent: Intent): UsbDevice? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+        } else {
+            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+        }
+    }
+
+    override fun onDestroy() {
+        try { unregisterReceiver(usbReceiver) } catch (_: Exception) {}
+        speechRecognizer?.destroy()
+        LilyScannerService.instance?.attachListener(null)
+        // NO detenemos LilyScannerService aquí para que siga leyendo la Vitara en segundo plano
+        super.onDestroy()
+    }
+}

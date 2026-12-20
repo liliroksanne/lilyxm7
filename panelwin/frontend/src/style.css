@@ -1,0 +1,126 @@
+:root, .theme-light {
+  --bg: #f2effa;
+  --surface: #ffffff;
+  --surface-alt: #e6e0f5;
+  --titlebar-bg: #e8e2f7;
+  --cyan: #0097a7;
+  --magenta: #e01e63;
+  --gold: #c98a00;
+  --mint: #0a9c6d;
+  --text: #19142c;
+  --muted: #625a85;
+  --border: #cfc6e6;
+  --track: #e1dbee;
+}
+
+.theme-dark {
+  --bg: #0d0a1a;
+  --surface: #141028;
+  --surface-alt: #1c1638;
+  --titlebar-bg: #090714;
+  --cyan: #2de2e6;
+  --magenta: #ff2a6d;
+  --gold: #f9c80e;
+  --mint: #39e5b6;
+  --text: #f0edff;
+  --muted: #8a82b0;
+  --border: #2c244f;
+  --track: #221c3f;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body, #app {
+  width: 100%;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Segoe UI", "Bahnschrift", system-ui, sans-serif;
+  overflow: hidden;
+  user-select: none;
+}
+
+.flat-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.flat-btn {
+  background: var(--surface-alt);
+  color: var(--cyan);
+  border: 1px solid var(--cyan);
+  border-radius: 3px;
+  padding: 6px 13px;
+  font-family: inherit;
+  font-weight: 600;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.flat-btn:hover:not(:disabled) {
+  background: var(--cyan);
+  color: #ffffff;
+}
+
+.flat-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.flat-btn.magenta {
+  color: var(--magenta);
+  border-color: var(--magenta);
+}
+
+.flat-btn.magenta:hover:not(:disabled) {
+  background: var(--magenta);
+  color: #ffffff;
+}
+
+.flat-btn.gold {
+  color: var(--gold);
+  border-color: var(--gold);
+}
+
+.flat-btn.gold:hover:not(:disabled) {
+  background: var(--gold);
+  color: #19142c;
+}
+
+.flat-input, .flat-select {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 6px 10px;
+  font-family: "Consolas", monospace;
+  font-size: 12px;
+  outline: none;
+}
+
+.flat-input:focus, .flat-select:focus {
+  border-color: var(--cyan);
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: var(--bg);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--magenta);
+}

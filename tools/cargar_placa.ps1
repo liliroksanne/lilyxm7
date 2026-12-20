@@ -7,6 +7,7 @@ param(
     [string]$ArduinoData,
     [string]$ArduinoLibraries,
     [switch]$SoloCompilar,
+    [switch]$AbrirPanel,
     [switch]$PruebaPantalla,
     [switch]$SoloLogs
 )
@@ -79,7 +80,7 @@ function Select-UploadPort($Ports) {
     $candidates = @($Ports | Where-Object Candidate)
     if ($candidates.Count -eq 1) { return $candidates[0] }
     if (!$Ports.Count) { throw 'Windows no ve ningun COM. Conecta la placa por USB con un cable de datos y vuelve a ejecutar el BAT.' }
-    throw 'El COM de la ESP32-S3 es ambiguo. Deja conectada solo esa placa o indica su puerto, por ejemplo: cargar_placa.bat COM7'
+    throw 'El COM de la ESP32-S3 es ambiguo. Deja conectada solo esa placa o indica su puerto, por ejemplo: placa.bat lilyxm7 COM7'
 }
 
 function Wait-MonitorPort($Original) {
@@ -149,15 +150,18 @@ try {
     Write-Carga "Arduino CLI: $cli"
     Write-Carga "Perfil Windows: $env:USERPROFILE"
     Write-Carga "Plataformas Arduino: $env:ARDUINO_DIRECTORIES_DATA"
-    Write-Carga 'Buscando la ESP32-S3 por USB...'
-    $portsBefore = @(Get-Ports)
-    foreach ($p in $portsBefore) { Write-Carga ("  {0}  USB {1}  {2}" -f $p.Address, $p.Usb, $p.Label) }
-    $target = Select-UploadPort $portsBefore
-    Write-Carga "Puerto seleccionado: $($target.Address)"
-    if ($SoloDetectar) { exit 0 }
+    if (!$SoloCompilar) {
+        Write-Carga 'Buscando la ESP32-S3 por USB...'
+        $portsBefore = @(Get-Ports)
+        foreach ($p in $portsBefore) { Write-Carga ("  {0}  USB {1}  {2}" -f $p.Address, $p.Usb, $p.Label) }
+        if ($SoloDetectar -and !$Puerto) { exit 0 }
+        $target = Select-UploadPort $portsBefore
+        Write-Carga "Puerto seleccionado: $($target.Address)"
+        if ($SoloDetectar) { exit 0 }
 
-    # El USB nativo necesita CDC en el arranque para que Serial siga en ese conector.
-    if ($target.Native) { $fqbn += ':USBMode=hwcdc,CDCOnBoot=cdc' }
+        # El USB nativo necesita CDC en el arranque para que Serial siga en ese conector.
+        if ($target.Native -and ($PruebaPantalla -or $SoloLogs)) { $fqbn += ':USBMode=hwcdc,CDCOnBoot=cdc' }
+    }
 
     if ($SoloLogs) {
         Write-Carga "Solo monitor de logs en $($target.Address) a 115200. Ctrl+C para cerrar."
@@ -208,8 +212,14 @@ try {
     }
     Invoke-Arduino ($compileArgs + @($sketch))
 
-    if ($SoloCompilar) { exit 0 }
-
+    if ($SoloCompilar) {
+        if ($AbrirPanel -and !$PruebaPantalla) {
+            Write-Carga 'Deja esta ventana abierta mientras usas el panel. Ctrl+C para salir.'
+            & node.exe (Join-Path $PSScriptRoot 'panel-local.cjs') $build $cli @cliConfig
+            if ($LASTEXITCODE -ne 0) { throw 'No se pudo ejecutar el panel local.' }
+        }
+        exit 0
+    }
     $current = @(Get-Ports | Where-Object {
         $_.Address -eq $target.Address -and $_.Usb -eq $target.Usb -and $_.Serial -eq $target.Serial
     })
@@ -217,6 +227,10 @@ try {
     Write-Carga "Cargando y verificando firmware por $($target.Address)..."
     Invoke-Arduino @('upload','--fqbn',$fqbn,'--port',$target.Address,'--input-dir',$build,'--verify',$sketch)
 
+    if ($target.Native -and !$PruebaPantalla) {
+        Write-Carga 'Carga terminada. El USB nativo queda libre para placa.bat obd.'
+        exit 0
+    }
     $monitorPort = Wait-MonitorPort $target
     Write-Carga "Monitor $monitorPort a 115200. Ctrl+C para cerrar. Registros: $serialLog y $latestSerialLog"
     $writer = New-Object IO.StreamWriter($serialLog, $false, $utf8)

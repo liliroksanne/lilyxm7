@@ -11,6 +11,25 @@ La primera versión (**v1.0**) lee en vivo la **temperatura del refrigerante** (
 
 ---
 
+## Firmware físico y OBD-II por USB
+
+En Windows, abre **Panel LilyXM7.lnk** y deja la consola abierta. El acceso directo compila el proyecto y abre el panel local en el navegador. Requiere Arduino CLI y Node.js. Usa Chrome o Edge para los puertos serie.
+
+1. Pulsa **Conectar placa** y elige el USB nativo. El panel espera una consulta real de Lily antes de indicar que está activa. Puedes probarlo sin adaptador OBD.
+2. Para leer la ECU, conecta el ELM327 en otro puerto y pulsa **Conectar ELM327**.
+3. Si necesitas actualizar, pulsa **Desconectar placa** y deja conectado el cable. **Grabar firmware y reiniciar** detecta una única placa nativa, solicita confirmación y usa Arduino CLI. Durante la grabación la placa se reinicia. Espera la verificación antes de reconectar.
+
+Los eventos de conexión USB y la salida del grabador se guardan en `logs/panel_usb-*.log`. Las versiones antiguas de `build_real/usb-*/panel.html` usan el grabador anterior.
+
+- **Cargar:** ejecuta `placa.bat lilyxm7 COM3`, sustituyendo `COM3` por el puerto de carga de la LAFVIN. La opción 2 del menú carga ese mismo firmware. `placa.bat prueba` carga la prueba de pantalla.
+- **Compilar sin placa:** ejecuta `placa.bat compilar`.
+- **Leer la ECU:** conecta el USB nativo de la LAFVIN a Windows y conecta un ELM327 USB a Windows y al conector OBD-II de la Vitara. `placa.bat detectar` lista los puertos. El USB nativo de la LAFVIN aparece como `303A:1001` y el puente CP210x de carga como `10C4:EA60`. Verifica el USB-C derecho con ese identificador.
+- **Iniciar el puente:** con la ignición encendida, ejecuta por ejemplo `placa.bat obd COM8 COM9 38400`. El primer puerto corresponde al USB nativo de la LAFVIN y el segundo al ELM327. El tercer argumento indica la velocidad serie del adaptador. Deja libre el COM nativo durante la lectura.
+- **En pantalla:** Temperatura muestra el refrigerante y conserva la última lectura si se pierde la señal. Conexión muestra refrigerante (01 05), RPM (01 0C), velocidad (01 0D), temperatura de admisión (01 0F) y carga calculada (01 04). Los parámetros sin datos vigentes aparecen como «--».
+
+El puente de Windows envía consultas de lectura a través de un ELM327 en ISO 15765-4 CAN de 11 bits a 500 kbit/s, la configuración documentada para la Grand Vitara V6 2.7 L del proyecto. El USB nativo opera en modo dispositivo y Windows enlaza ambos puertos. El diagrama antiguo de TWAI corresponde a otro montaje y comparte GPIO 17/18 con la pantalla integrada de esta placa.
+
+
 ## El reto del proyecto: dejar Wokwi y construir nuestro propio simulador local real
 
 Originalmente se consideró **Wokwi** para simular el tablero y una herramienta aparte para la ECU, pero **Wokwi se dejará de usar** en este proyecto porque depende de servidores en la nube, licencias y WebSockets (`wss://`) que se bloquean fácilmente en redes corporativas o sin internet, y además separa la simulación del tablero de la simulación de la camioneta.

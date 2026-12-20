@@ -1,0 +1,148 @@
+package com.lilyxm7.vitara
+
+import android.content.Context
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class AppVarEntry(
+    val key: String,
+    val label: String,
+    val value: String,
+    val type: String // "bool", "int", "string", "readonly"
+)
+
+/**
+ * Puente centralizado de estado vivo + SQLite para el Inspector UI y Gemini:
+ * - Expone todas las variables de la app, telemetría OBD, enlace CarPlay y conteos/muestras SQLite.
+ * - Ejecuta mutaciones de variables y CRUD completo en SQLite cuando lo ordena Gemini o el Inspector.
+ */
+object AppStateBridge {
+
+    val DEFAULT_APP_OVERVIEW_NOTE = """
+        LILYXM7 + MONCARPLAY — ECOSISTEMA DE CABINA (SUZUKI VITARA 2008)
+        
+        1. PROPÓSITO GENERAL:
+        - LilyXM7 (celular Samsung Galaxy S25 Ultra de Lily) funciona como escáner OBD2 en tiempo real (VLinker FS USB OTG) + servidor TCP (puerto 8790) + cerebro de voz/IA (Alice).
+        - MonCarPlay (pantalla del estéreo/tablet en el tablero, conectada por hotspot) reproduce la música local MP3, muestra el arte de álbum en ruido ASCII, barras FFT magenta/cyan y el avatar ASCII de Alice.
+        
+        2. PERSONALIDAD Y MODOS DE VOZ:
+        - Alice es un alma atrapada en sistemas Android dentro de la Vitara de su mejor amiga Lily: mexicana, pícara, sarcástica pero leal y útil.
+        - MODO PROMPT ON (Full Gemini): Gemini controla voz, saludos, cambios de rola, locución Vitara FM, comentarios de tráfico, travesuras, variables y CRUD SQLite.
+        - MODO PROMPT OFF (Modo Bot local): usa reglas aprendidas en SQLite (similitud >= 70%), comandos locales, locutor RadioDjEngine y contexto en vivo (CarPlay, volumen, rola, avatar, OBD) sin llamar a Gemini (salvo botón DATO).
+        
+        3. AVATAR ASCII Y VISUALES:
+        - Avatar ASCII basado en clips/poses reales (idle, talk, dance), con zoom dinámico, cámara lateral, lluvia ASCII de materialización, fantasmas de transición y transferencia entre CarPlay ↔ Celular.
+        - Tema Light/Dark sincronizado entre celular y CarPlay, diálogos flotantes sobre ondas con letras que caen rotando al azar, y fondo de álbum/ruido ASCII.
+        
+        4. BASE DE DATOS SQLITE (lilyxm7_voice.db):
+        - voice_logs: historial de voz y respuestas.
+        - voice_rules: respuestas aprendidas y comandos [CMD:...] reutilizables sin Gemini.
+        - radio_phrases: frases INTRO/DROP de cabina.
+        - track_facts: datos curiosos cacheados por canción.
+        - dance_rules: qué bailes corresponden a cada género musical.
+        - fft_cache: espectros FFT cacheados por canción para no saturar RAM/red.
+        - app_suggestions: sugerencias de mejora que Alice/Gemini propone para evolucionar la app.
+        
+        5. TRAVESURAS DEL ESCÁNER (45+ EFECTOS):
+        - Incluye vibración normal/Morse SOS/triple zumbido, iconos miniatura, letras microscópicas o gigantes, tablero de cabeza, pantalla mareada, estrobo RGB, latido UI, ola de botones, intercambio de tarjetas, fugas izquierda/derecha, parpadeo fantasma, bromas visuales (999°C, 888 km/h, 0.1V, hackeo en barra de estado, lluvia hacker), giro/tamaño/espejo/rebote del avatar, botón hablar fugitivo, aplastón caricatura y escondite del reproductor. Todo se restaura automáticamente.
+    """.trimIndent()
+
+    fun getAppOverviewNote(context: Context): String {
+        val prefs = context.getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+        return prefs.getString("app_overview_note", "")?.takeIf { it.isNotBlank() } ?: DEFAULT_APP_OVERVIEW_NOTE
+    }
+
+    fun saveAppOverviewNote(context: Context, note: String) {
+        val clean = note.trim()
+        context.getSharedPreferences("lilyxm7", Context.MODE_PRIVATE).edit()
+            .putString("app_overview_note", clean)
+            .commit()
+    }
+
+    fun collectLiveVariables(context: Context, service: LilyScannerService?): List<AppVarEntry> {
+        val prefs = context.getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+        val tel = service?.latestTelemetry ?: VitaraTelemetry()
+        val server = service?.carplayServer
+        val fanThresh = prefs.getInt("fan_alert_threshold", 87).coerceIn(78, 100)
+        return listOf(
+            AppVarEntry("dark_mode", "Tema oscuro (dark_mode)", prefs.getBoolean("dark_mode", false).toString(), "bool"),
+            AppVarEntry("prompt_mode_enabled", "Modo Prompt Gemini", prefs.getBoolean("prompt_mode_enabled", false).toString(), "bool"),
+            AppVarEntry("muted", "Voz silenciada (muted)", prefs.getBoolean("muted", false).toString(), "bool"),
+            AppVarEntry("logs_enabled", "Logs activos (logs_enabled)", prefs.getBoolean("logs_enabled", true).toString(), "bool"),
+            AppVarEntry("fan_alert_threshold", "Umbral ventilador °C", fanThresh.toString(), "int"),
+            AppVarEntry("ascii_density", "Densidad ASCII (1-5)", prefs.getInt("ascii_density", 2).coerceIn(1, 5).toString(), "int"),
+            AppVarEntry("ascii_color_idx", "Color ASCII (0-4)", prefs.getInt("ascii_color_idx", 0).coerceIn(0, 4).toString(), "int"),
+            AppVarEntry("ascii_zoom_idx", "Zoom ASCII (0-4)", prefs.getInt("ascii_zoom_idx", 0).coerceIn(0, 4).toString(), "int"),
+            AppVarEntry("gemini_model", "Modelo Gemini", prefs.getString("gemini_model", GeminiClient.DEFAULT_MODEL) ?: GeminiClient.DEFAULT_MODEL, "string"),
+            AppVarEntry("carplay_connected", "CarPlay enlazado", (server?.isConnected == true).toString(), "readonly"),
+            AppVarEntry("carplay_vol", "Volumen CarPlay %", (server?.currentVolume ?: 0).toString(), "readonly"),
+            AppVarEntry("carplay_tracks", "Rolas disponibles", (service?.availableTracks?.size ?: 0).toString(), "readonly"),
+            AppVarEntry("current_song", "Rola actual", service?.currentSongTitle ?: "Sin pista", "readonly"),
+            AppVarEntry("is_song_playing", "Reproduciendo", (service?.isSongPlaying == true).toString(), "readonly"),
+            AppVarEntry("avatar_on_scanner", "Avatar en celular", (service?.isAvatarOnScanner == true).toString(), "readonly"),
+            AppVarEntry("obd_ecu_online", "ECU Vitara en línea", tel.ecuOnline.toString(), "readonly"),
+            AppVarEntry("obd_coolant_c", "Temperatura motor °C", tel.coolantC?.toString() ?: "--", "readonly"),
+            AppVarEntry("obd_rpm", "RPM motor", tel.rpm?.toString() ?: "--", "readonly"),
+            AppVarEntry("obd_speed_kmh", "Velocidad km/h", tel.speedKmh?.toString() ?: "--", "readonly"),
+            AppVarEntry("obd_battery_v", "Batería V", tel.batteryV?.toString() ?: "--", "readonly"),
+            AppVarEntry("mischief_today", "Travesuras hoy", "${BotMischiefEngine.getTodayUsedCount(context)}/100", "readonly")
+        )
+    }
+
+    fun buildGeminiContextSnapshot(context: Context, service: LilyScannerService): String {
+        val prefs = context.getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+        val db = service.voiceDb
+        val tel = service.latestTelemetry
+        val server = service.carplayServer
+        val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+
+        val varsCompact = buildString {
+            append("dark=${prefs.getBoolean("dark_mode", false)}, ")
+            append("prompt=${prefs.getBoolean("prompt_mode_enabled", false)}, ")
+            append("muted=${prefs.getBoolean("muted", false)}, ")
+            append("logs=${prefs.getBoolean("logs_enabled", true)}, ")
+            append("fan=${prefs.getInt("fan_alert_threshold", 87)}°C, ")
+            append("ascii=(dens:${prefs.getInt("ascii_density", 2)},clr:${prefs.getInt("ascii_color_idx", 0)},zoom:${prefs.getInt("ascii_zoom_idx", 0)}), ")
+            append("avatarEn=${if (service.isAvatarOnScanner) "CELULAR" else "CARPLAY"}, ")
+            append("travesurasHoy=${BotMischiefEngine.getTodayUsedCount(context)}/100")
+        }
+
+        val obdCompact = "ecu=${tel.ecuOnline}, temp=${tel.coolantC ?: "--"}°C, rpm=${tel.rpm ?: "--"}, vel=${tel.speedKmh ?: 0}km/h, bat=${tel.batteryV ?: "--"}V"
+        val carplayCompact = if (server.isConnected) {
+            "ENLAZADO(vol=${server.currentVolume}%, rolas=${service.availableTracks.size}, play=${service.isSongPlaying}, rola=${service.currentSongTitle})"
+        } else {
+            "DESCONECTADO"
+        }
+
+        val rulesCount = db.countTable("voice_rules")
+        val logsCount = db.countTable("voice_logs")
+        val radioCount = db.countTable("radio_phrases")
+        val factsCount = db.countTable("track_facts")
+        val danceCount = db.countTable("dance_rules")
+        val suggList = db.listSuggestions(limit = 3)
+        val fftCount = db.fftCacheTrackCount()
+
+        val recentRules = db.listVoiceRules(limit = 5)
+            .joinToString(" ; ") { "#${it.id}:${it.triggerRaw.take(20)}=>${it.replyText.take(28)}" }
+            .ifEmpty { "vacío" }
+        val recentRadio = db.listRadioPhrases(limit = 4)
+            .joinToString(" ; ") { "#${it.id}[${it.category}]:${it.phrase.take(26)}" }
+            .ifEmpty { "vacío" }
+        val recentFacts = db.listTrackFacts(limit = 3)
+            .joinToString(" ; ") { "#${it.id}:${it.trackTitle.take(18)}=>${it.factText.take(26)}" }
+            .ifEmpty { "vacío" }
+        val recentSugg = suggList
+            .joinToString(" ; ") { "#${it.id}[${it.area}/${it.status}]:${it.suggestion.take(30)}" }
+            .ifEmpty { "vacío" }
+
+        return "App=LilyXM7(OBD2 Vitara 2008 + VLinker FS) <-> MonCarPlay(puerto 8790, música MP3, FFT, avatar ASCII)\n" +
+            "Hora=$timeStr | Vars=[$varsCompact] | OBD=[$obdCompact] | CarPlay=[$carplayCompact]\n" +
+            "SQLite=[voice_rules:$rulesCount, voice_logs:$logsCount, radio_phrases:$radioCount, track_facts:$factsCount, dance_rules:$danceCount, app_suggestions:${suggList.size}+, fft_tracks:$fftCount]\n" +
+            "Muestra voice_rules: $recentRules\n" +
+            "Muestra radio_phrases: $recentRadio\n" +
+            "Muestra track_facts: $recentFacts\n" +
+            "Muestra app_suggestions: $recentSugg\n" +
+            "Acciones recientes: ${service.getRecentActionsContext(6)}"
+    }
+}

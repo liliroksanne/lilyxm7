@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Vgate vLinker FS USB (FTDI FT231X: VID 0403 / 1027, PID 6015 / 24597) -->
+    <usb-device vendor-id="1027" product-id="24597" />
+    <usb-device vendor-id="1027" product-id="24577" />
+    <!-- CH340 / CP210x respaldo -->
+    <usb-device vendor-id="6790" product-id="29987" />
+    <usb-device vendor-id="4292" product-id="60000" />
+</resources>

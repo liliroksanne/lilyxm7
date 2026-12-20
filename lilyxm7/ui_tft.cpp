@@ -1,3 +1,4 @@
+#if __has_include("config.h") && __has_include("data_source.h") && __has_include("assistant_ascii.h")
 #include "data_source.h"
 #include "obd_protocol.h"
 #include "ui_tft.h"
@@ -589,3 +590,5 @@ void uiRender(ScreenId screen,
   g_lastTelemetryRevision = telemetry.revision;
   g_lastChatVersion = assistant.chatVersion;
 }
+
+#endif

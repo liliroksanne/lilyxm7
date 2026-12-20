@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="es-MX">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LilyXM7 · Taller OBD</title>
+<style>
+:root{color-scheme:dark;--bg:#111116;--panel:#1b1a23;--line:#353343;--text:#f6f2fa;--muted:#c0b7cd;--pink:#f3a9d3;--mint:#a7e5c4}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,sans-serif}main{max-width:1050px;margin:auto;padding:44px 24px}header{margin-bottom:24px}h1{font-size:clamp(28px,5vw,44px);letter-spacing:-.05em;margin:0}h2{font-size:19px;margin:0 0 12px}p{margin:0 0 12px;color:var(--muted)}.grid{display:grid;grid-template-columns:1.5fr 1fr;gap:16px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px}.wide{grid-column:1/-1}.row{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:10px 0}.readings{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin:16px 0}.reading{min-height:70px;background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:8px 10px}.reading span{display:block;font-size:12px;color:var(--muted)}output{display:block;font-size:19px;color:var(--mint);font-variant-numeric:tabular-nums}button,input,select{font:inherit;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);padding:8px 11px}input[type=file]{display:block;width:100%;margin:12px 0}input::placeholder{color:var(--muted)}button{cursor:pointer;font-weight:600}button.primary{background:var(--pink);color:#281326;border-color:transparent}button:disabled,input:disabled,select:disabled{opacity:.5;cursor:default}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--mint);outline-offset:2px}button:hover:not(:disabled){filter:brightness(1.12)}.status{font-size:13px;color:var(--muted)}.status strong{color:var(--mint)}.console{height:200px;overflow:auto;margin:10px 0 0;padding:12px;background:#101016;border:1px solid var(--line);border-radius:8px;color:var(--mint);font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}progress{width:100%;accent-color:var(--pink)}form input{flex:1;min-width:130px}code{color:var(--pink)}[hidden]{display:none!important}@media(max-width:720px){.grid{grid-template-columns:1fr}main{padding:24px 14px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>LilyXM7 <span style="color:var(--pink)">/ Taller OBD</span></h1>
+  <p>Suzuki Grand Vitara 2008 · ESP32-S3</p>
+  <p id="unsupported" role="alert" hidden>Abre este archivo en Chrome o Edge de escritorio para usar los puertos serie.</p>
+</header>
+<div class="grid">
+<section class="panel" aria-labelledby="obd-title">
+  <h2>Placa LilyXM7</h2>
+  <div class="row">
+    <button class="primary" id="bridge">Conectar placa</button>
+    <span class="status" id="bridge-state" role="status">USB nativo sin conectar</span>
+  </div>
+  <p class="status">Usa el USB nativo (303A:1001). Puedes comprobar la conexión sin el ELM327.</p>
+  <h2 id="obd-title">Diagnóstico OBD-II</h2>
+  <div class="row">
+    <label for="baud">Baudios</label>
+    <select id="baud"><option>38400</option><option>9600</option><option>115200</option><option>500000</option></select>
+    <button id="elm">Conectar ELM327</button>
+    <span class="status" id="elm-state" role="status">Desconectado</span>
+  </div>
+  <div class="readings" id="readings"></div>
+  <div class="row" id="commands" aria-label="Consultas rápidas"></div>
+  <form class="row" id="manual">
+    <input id="command" aria-label="Comando OBD de lectura" maxlength="8" placeholder="Comando de lectura, ej. 0105" autocomplete="off" spellcheck="false">
+    <button id="send" type="submit">Enviar</button>
+  </form>
+  <p class="status">Usa otro puerto para el ELM327. Con ambos conectados, las consultas se envían automáticamente.</p>
+</section>
+
+<section class="panel" aria-labelledby="flash-title">
+  <h2 id="flash-title">Actualizar firmware</h2>
+  <p>Proyecto <code>lilyxm7\lilyxm7.ino</code> · <!-- build --></p>
+  <p id="prepare">Abre el acceso directo <strong>Panel LilyXM7</strong> para habilitar la grabación local.</p>
+  <div class="row">
+    <button id="flash">Grabar firmware y reiniciar</button>
+    <button id="monitor">Ver logs CP210x</button>
+  </div>
+  <progress id="progress" max="100" value="0" aria-label="Progreso de carga"></progress>
+  <p class="status" id="flash-state" role="status">Solo para actualizar. Desconecta la placa en el panel y deja el cable conectado.</p>
+</section>
+
+<section class="panel wide" aria-labelledby="console-title">
+  <div class="row" style="justify-content:space-between;margin:0">
+    <h2 id="console-title" style="margin:0">Consola</h2>
+    <button id="clear">Limpiar</button>
+  </div>
+  <pre id="console" class="console" tabindex="0" aria-label="Registro de comandos y respuestas"></pre>
+</section>
+</div>
+</main>
+<script>
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const localToken = /* localToken */ null;
+$("prepare").hidden = Boolean(localToken);
+const supported = Boolean(navigator.serial);
+const nativeFilters = [{ usbVendorId: 0x303a, usbProductId: 0x1001 }];
+const uartFilters = [{ usbVendorId: 0x10c4, usbProductId: 0xea60 }];
+const encoder = new TextEncoder();
+const metrics = {
+  "0105": ["Refrigerante", "°C", 1, (a) => a - 40],
+  "010C": ["RPM", "rpm", 2, (a, b) => (a * 256 + b) / 4],
+  "010D": ["Velocidad", "km/h", 1, (a) => a],
+  "010F": ["Admisión", "°C", 1, (a) => a - 40],
+  "0104": ["Carga", "%", 1, (a) => Math.round(a * 100 / 255)],
+};
+const entries = [];
+let elm, bridge, monitor, pending, busy = false, switching = false, flashing = false;
+
+function log(message) {
+  entries.push(new Date().toLocaleTimeString("es-MX") + "  " + message.trimEnd());
+  if (entries.length > 250) entries.shift();
+  $("console").textContent = entries.join("\n");
+  $("console").scrollTop = $("console").scrollHeight;
+}
+
+let logWarning = false;
+function usbLog(message) {
+  log(message);
+  if (localToken) localRequest("/usb-log", message).catch(() => {
+    if (!logWarning) log("No se pudo guardar el registro USB en disco.");
+    logWarning = true;
+  });
+}
+
+function updateControls() {
+  const idle = supported && !switching && !flashing;
+  $("elm").disabled = !idle || busy;
+  $("bridge").disabled = !idle || busy;
+  $("monitor").disabled = !idle;
+  $("flash").disabled = switching || flashing || busy || Boolean(bridge || monitor) || !localToken;
+
+  $("baud").disabled = Boolean(elm) || !idle;
+  $("manual").querySelectorAll("input, button").forEach((el) => { el.disabled = !idle || !elm || busy; });
+  $("commands").querySelectorAll("button").forEach((el) => { el.disabled = !idle || !elm || busy; });
+  $("elm").textContent = elm ? "Desconectar ELM327" : "Conectar ELM327";
+  $("bridge").textContent = bridge ? "Desconectar placa" : "Conectar placa";
+  $("monitor").textContent = monitor ? "Cerrar logs" : "Ver logs CP210x";
+}
+
+class SerialLink {
+  async open(port, baudRate, onChunk, onEnd) {
+    this.port = port;
+    await port.open({ baudRate });
+    this.reader = port.readable.getReader();
+    this.writer = port.writable.getWriter();
+    const decoder = new TextDecoder();
+    this.reading = (async () => {
+      try {
+        while (!this.closing) {
+          const { value, done } = await this.reader.read();
+          if (done) break;
+          onChunk(decoder.decode(value, { stream: true }), this);
+        }
+      } catch (error) {
+        if (!this.closing) usbLog(error.message);
+      } finally {
+        this.reader.releaseLock();
+        if (!this.closing) onEnd(this);
+      }
+    })();
+  }
+
+  write(text) { return this.writer.write(encoder.encode(text)); }
+
+  close() {
+    if (this.closeTask) return this.closeTask;
+    this.closing = true;
+    this.closeTask = (async () => {
+      await this.reader.cancel().catch(() => {});
+      await this.reading;
+      this.writer.releaseLock();
+      await this.port.close().catch(() => {});
+    })();
+    return this.closeTask;
+  }
+}
+
+function receiveElm(chunk) {
+  if (!pending) return;
+  pending.text += chunk;
+  const prompt = pending.text.indexOf(">");
+  if (prompt !== -1) pending.finish(null, pending.text.slice(0, prompt));
+  else if (pending.text.length > 8192) pending.finish(new Error("Respuesta ELM demasiado larga."));
+}
+
+function elmCommand(command, timeout = 850, echo = true) {
+  if (!elm || pending) return Promise.reject(new Error("Puerto ELM no disponible."));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => finish(new Error("El ELM327 no respondió. Reconecta para sincronizar el puerto.")), timeout);
+    function finish(error, text) {
+      if (pending?.finish !== finish) return;
+      clearTimeout(timer);
+      pending = null;
+      if (error) reject(error);
+      else {
+        if (echo) log("← " + (text.trim().replace(/[\r\n]+/g, " / ") || "Sin datos"));
+        resolve(text);
+      }
+    }
+    pending = { text: "", finish };
+    if (echo) log("→ " + command);
+    elm.write(command + "\r").catch(finish);
+  });
+}
+
+function extractMetric(command, response) {
+  const spec = metrics[command];
+  if (!spec) return null;
+  const prefix = "41" + command.slice(2);
+  for (const line of response.split(/[\r\n]+/)) {
+    const hex = line.replace(/\s/g, "").toUpperCase();
+    if (!hex.startsWith(prefix) || hex.length !== 4 + spec[2] * 2 || !/^[0-9A-F]+$/.test(hex)) continue;
+    return hex;
+  }
+  return null;
+}
+
+function drawMetric(command, hex) {
+  const [, unit, , decode] = metrics[command];
+  const out = $("value-" + command);
+  out.textContent = hex ? decode(parseInt(hex.slice(4, 6), 16), parseInt(hex.slice(6, 8), 16)) + " " + unit : "—";
+  clearTimeout(out.expiry);
+  if (hex) out.expiry = setTimeout(() => { out.textContent = "—"; }, 5000);
+}
+
+function lineReceiver(handle) {
+  let buffer = "";
+  return (chunk, link) => {
+    const lines = (buffer + chunk).split("\n");
+    buffer = lines.pop().slice(-4096);
+    for (const line of lines) handle(line.trim(), link);
+  };
+}
+
+async function closePort(role, link) {
+  if (role === "elm" && elm === link) {
+    elm = null;
+    pending?.finish(new Error("ELM327 desconectado."));
+    for (const command of Object.keys(metrics)) drawMetric(command, null);
+    $("elm-state").textContent = "Desconectado";
+  } else if (role === "bridge" && bridge === link) {
+    clearTimeout(link.watchdog);
+    bridge = null;
+    usbLog("Placa desconectada.");
+    $("bridge-state").textContent = "USB nativo sin conectar";
+  } else if (role === "monitor" && monitor === link) {
+    monitor = null;
+  }
+  await link.close();
+  updateControls();
+}
+
+async function connect(role, filters, baudRate, onChunk) {
+  const port = await navigator.serial.requestPort(filters ? { filters } : {});
+  const info = port.getInfo();
+  if (role === "elm" && info.usbVendorId === 0x303a && info.usbProductId === 0x1001)
+    throw new Error("Elegiste la placa. Usa Conectar placa y selecciona otro puerto para el ELM327.");
+  if ([elm, bridge, monitor].some(link => link?.port === port))
+    throw new Error("Ese puerto ya está en uso en el panel.");
+  const link = new SerialLink();
+  await link.open(port, baudRate, onChunk, (closed) => {
+    log("Puerto desconectado: " + role);
+    void closePort(role, closed);
+  });
+  return link;
+}
+
+async function switchPort(action) {
+  switching = true;
+  updateControls();
+  try { await action(); }
+  catch (error) { if (error.name !== "NotFoundError") usbLog(error.message); }
+  finally { switching = false; updateControls(); }
+}
+
+$("elm").onclick = () => switchPort(async () => {
+  if (elm) return closePort("elm", elm);
+  const link = await connect("elm", null, Number($("baud").value), receiveElm);
+  elm = link;
+  $("elm-state").textContent = "Configurando…";
+  try {
+    const identity = await elmCommand("ATZ", 3200);
+    if (!/ELM327|STN|OBDLink/i.test(identity)) throw new Error("ATZ no identificó un ELM327. Revisa el puerto y los baudios.");
+    for (const command of ["ATE0", "ATL0", "ATS0", "ATH0", "ATSP6", "ATAT0", "ATST32"]) {
+      if ((await elmCommand(command)).trim().toUpperCase() !== "OK") throw new Error(command + " fue rechazado.");
+    }
+    await elmCommand("0100", 3200);
+    $("elm-state").textContent = "ELM327 listo";
+  } catch (error) {
+    await closePort("elm", link);
+    throw error;
+  }
+});
+
+async function query(command, reply) {
+  if (!elm || switching || flashing) return;
+  if (busy) {
+    if (reply) await reply("NA").catch(() => {});
+    return;
+  }
+  busy = true;
+  updateControls();
+  try {
+    const response = await elmCommand(command, reply ? 540 : 1000, !reply);
+    const hex = extractMetric(command, response);
+    if (metrics[command]) drawMetric(command, hex);
+    if (reply) await reply(hex || "NA").catch(() => {});
+  } catch (error) {
+    log(error.message);
+    if (reply) await reply("NA").catch(() => {});
+    if (elm) await closePort("elm", elm);
+  } finally {
+    busy = false;
+    updateControls();
+  }
+}
+
+for (const [command, [name]] of Object.entries(metrics)) {
+  const reading = document.createElement("div");
+  reading.className = "reading";
+  const label = document.createElement("span");
+  label.textContent = name;
+  const output = document.createElement("output");
+  output.id = "value-" + command;
+  output.textContent = "—";
+  reading.append(label, output);
+  $("readings").append(reading);
+  const button = document.createElement("button");
+  button.textContent = command;
+  button.title = name;
+  button.setAttribute("aria-label", name + " " + command);
+  button.onclick = () => void query(command);
+  $("commands").append(button);
+}
+
+$("manual").onsubmit = (event) => {
+  event.preventDefault();
+  const command = $("command").value.toUpperCase().replace(/\s/g, "");
+  if (!/^(?:01[0-9A-F]{2}|03|09[0-9A-F]{2})$/.test(command)) {
+    log("Usa una consulta de lectura en modo 01, 03 o 09. Ejemplo: 0105.");
+    return;
+  }
+  void query(command);
+};
+
+function waitForLily(link) {
+  clearTimeout(link.watchdog);
+  link.watchdog = setTimeout(() => {
+    if (bridge !== link) return;
+    $("bridge-state").textContent = "USB abierto, sin consultas de Lily. Revisa el firmware.";
+    usbLog($("bridge-state").textContent);
+  }, 6500);
+}
+
+$("bridge").onclick = () => switchPort(async () => {
+  if (bridge) return closePort("bridge", bridge);
+  bridge = await connect("bridge", nativeFilters, 115200, lineReceiver((line, link) => {
+    const request = /^OBD\? ([A-F0-9]{8}) (0105|010C|010D|010F|0104)$/.exec(line);
+    if (!request) {
+      if (line) usbLog("[USB] " + line);
+      return;
+    }
+    waitForLily(link);
+    const state = elm && !switching ? "Lily activa · ELM327 conectado" : "Lily activa · esperando ELM327";
+    if ($("bridge-state").textContent !== state) usbLog(state + " · " + line);
+    $("bridge-state").textContent = state;
+    if (elm && !switching) void query(request[2], (data) =>
+      link.write("OBD " + request[1] + " " + data + "\n").catch(error => usbLog("USB: " + error.message)));
+  }));
+  $("bridge-state").textContent = "USB abierto · esperando consultas de Lily…";
+  usbLog($("bridge-state").textContent);
+  waitForLily(bridge);
+});
+
+$("monitor").onclick = () => switchPort(async () => {
+  if (monitor) return closePort("monitor", monitor);
+  monitor = await connect("monitor", uartFilters, 115200, lineReceiver((line) => { if (line) log("[Placa] " + line); }));
+  log("Monitor a 115200. Selecciona el CP210x para los logs del firmware LilyXM7.");
+});
+
+
+async function localRequest(path, body) {
+  const response = await fetch(path, { method: "POST", headers: { "X-Lily": localToken }, body });
+  if (!response.ok) throw new Error(await response.text());
+  return response;
+}
+
+$("flash").onclick = async () => {
+  if (!localToken || flashing || bridge || monitor) return;
+  flashing = true;
+  updateControls();
+  const status = $("flash-state");
+  const bar = $("progress");
+  bar.removeAttribute("value");
+  status.textContent = "Buscando la placa con Arduino CLI…";
+  try {
+    const port = await (await localRequest("/detect")).text();
+    if (!confirm("¿Grabar LilyXM7 en " + port + "? Se reemplazará el firmware y la placa se reiniciará.")) {
+      status.textContent = "Grabación cancelada.";
+      return;
+    }
+    status.textContent = "Iniciando grabación en " + port + "…";
+    const result = await localRequest("/upload");
+    let buffered = "";
+    let verified = false;
+    for await (const chunk of result.body.pipeThrough(new TextDecoderStream())) {
+      const lines = (buffered + chunk).split("\n");
+      buffered = lines.pop();
+      for (const line of lines) {
+        if (!line) continue;
+        const entry = JSON.parse(line);
+        if (entry.error) throw new Error(entry.error);
+        if (entry.verified) verified = true;
+        if (entry.message) {
+          log(entry.message);
+          if (entry.message.length < 120) status.textContent = entry.message;
+          const percent = entry.message.match(/(\d+(?:\.\d+)?)\s*%/);
+          if (percent) bar.value = Math.min(99, Number(percent[1]));
+        }
+      }
+    }
+    if (!verified) throw new Error("Grabación sin confirmar. Revisa el registro.");
+    bar.value = 100;
+    status.textContent = "Firmware verificado. Espera el reinicio y pulsa Conectar placa.";
+  } catch (error) {
+    status.textContent = error instanceof TypeError ? "Se perdió el servicio local. Vuelve a abrir Panel LilyXM7." : error.message;
+    log(status.textContent);
+  } finally {
+    if (bar.value !== 100) bar.value = 0;
+    flashing = false;
+    updateControls();
+  }
+};
+$("clear").onclick = () => { entries.length = 0; $("console").textContent = ""; };
+$("unsupported").hidden = supported;
+updateControls();
+</script>
+</body>
+</html>
