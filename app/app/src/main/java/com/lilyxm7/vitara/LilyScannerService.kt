@@ -164,6 +164,7 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
         seedLocalReply: String,
         openMicAfter: Boolean = false
     ) {
+        if (isEditingLyrics) return
         val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
         val key = prefs.getString("gemini_api_key", "")?.trim().orEmpty()
         val model = prefs.getString("gemini_model", GeminiClient.DEFAULT_MODEL)?.trim().orEmpty()
@@ -326,8 +327,15 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
     val voiceDb by lazy { VoiceHistoryDb(this) }
     private val mischiefRunnable = object : Runnable {
         override fun run() {
-            val action = BotMischiefEngine.pickNextDailyAction(this@LilyScannerService, carplayServer.isConnected)
-            triggerMischief(action)
+            val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+            val drivingMode = prefs.getBoolean("driving_mode_enabled", false)
+            val spd = latestTelemetry.speedKmh ?: 0
+            if (!drivingMode && spd < 20 && !isUserListening && !isEditingLyrics) {
+                val action = BotMischiefEngine.pickNextDailyAction(this@LilyScannerService, carplayServer.isConnected)
+                triggerMischief(action)
+            } else {
+                appendLog("Travesura automática pausada (vel=${spd}km/h, drive=$drivingMode, mic=$isUserListening, edit=$isEditingLyrics)")
+            }
             scheduleNextMischief()
         }
     }
@@ -335,7 +343,7 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
     private var djFactTurn = false
     private val djDropRunnable = object : Runnable {
         override fun run() {
-            if (isSongPlaying && carplayServer.isConnected) {
+            if (isSongPlaying && carplayServer.isConnected && !isUserListening && !isTtsSpeaking && !isEditingLyrics) {
                 triggerDjDropNow()
             }
             scheduleNextDjDrop()
@@ -352,8 +360,8 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
     private val musicAsciiPresets = listOf("CYBER", "RUNES", "KATANA", "HEARTS", "BINARY", "CLASSIC")
     private val musicFxRunnable = object : Runnable {
         override fun run() {
-            if (isSongPlaying && !isTtsSpeaking) {
-                val pick = kotlin.random.Random.nextInt(4)
+            if (!isTtsSpeaking && !isUserListening && !isEditingLyrics && (isSongPlaying || !carplayServer.isConnected)) {
+                val pick = if (isSongPlaying) kotlin.random.Random.nextInt(5) else 4
                 val shouldSpeak = kotlin.random.Random.nextFloat() < 0.35f
                 when (pick) {
                     0 -> {
@@ -403,10 +411,23 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
                             )
                         }
                     }
-                    else -> {
+                    3 -> {
                         val preset = musicAsciiPresets[kotlin.random.Random.nextInt(musicAsciiPresets.size)]
                         uiListener?.onMusicVisualFx("CHARSET", preset, 0)
                         if (carplayServer.isConnected) carplayServer.sendCommand("ASCII_CHARSET|$preset")
+                    }
+                    else -> {
+                        val pats = arrayOf("RAIN", "FLOAT", "SPIRAL", "EXPLOSION", "FOUNTAIN")
+                        val pat = pats[kotlin.random.Random.nextInt(pats.size)]
+                        val titleLo = currentSongTitle.lowercase(Locale.ROOT)
+                        val preset = when {
+                            !isSongPlaying -> if (kotlin.random.Random.nextBoolean()) "LOVE" else "CHILL"
+                            titleLo.contains("rock") || titleLo.contains("metal") -> "ROCK"
+                            titleLo.contains("synth") || titleLo.contains("dark") -> "SYNTH"
+                            else -> if (kotlin.random.Random.nextBoolean()) "PARTY" else "CHILL"
+                        }
+                        uiListener?.onMusicVisualFx("EMOJI_FX", "$pat|$preset", 0)
+                        if (carplayServer.isConnected) carplayServer.sendCommand("EMOJI_FX|$pat|$preset")
                     }
                 }
             }
@@ -466,7 +487,89 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
 
     @Volatile var isTtsSpeaking = false
         private set
+    @Volatile var isUserListening = false
+        private set
+    @Volatile var isEditingLyrics = false
+        private set
+
+    fun setEditingLyrics(editing: Boolean) {
+        isEditingLyrics = editing
+        if (editing) {
+            synchronized(speechQueue) { speechQueue.clear() }
+            synchronized(pendingEventQueue) { pendingEventQueue.clear() }
+            stopSpeaking()
+        }
+    }
     private val speechQueue = ArrayDeque<String>(4)
+    @Volatile private var activeLyrics: List<Pair<Int, String>> = emptyList()
+    @Volatile private var lastSentLyricLine = ""
+    private val carplayHasLyricsForTrack = HashSet<String>()
+
+    fun getActiveLyricsText(): String? {
+        val tid = voiceDb.trackIdFor(currentSongTitle)
+        if (tid.isBlank()) return null
+        return voiceDb.getTrackLyrics(tid)
+    }
+
+    fun saveManualTrackLyrics(title: String, lrcText: String, markVerified: Boolean = true) {
+        val tid = voiceDb.trackIdFor(title)
+        if (tid.isBlank() || lrcText.isBlank()) return
+        val note = if (markVerified) "VERIFICADA_OK" else "Editada manualmente"
+        voiceDb.saveTrackLyrics(tid, title, lrcText, "USER_SYNC", note)
+        val parsed = LyricsFetcher.parseLrc(lrcText)
+        if (activeFftTrackId == tid || voiceDb.trackIdFor(currentSongTitle) == tid) {
+            activeLyrics = parsed
+            lastSentLyricLine = ""
+            sendSyncedLyricIfNeeded(currentPosMs)
+        }
+        carplayHasLyricsForTrack.remove(tid)
+        if (carplayServer.isConnected) {
+            val b64 = android.util.Base64.encodeToString(lrcText.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+            carplayServer.sendCommand("LYRICS_SAVE|${title.replace("|", " ")}|$b64")
+        }
+        appendLog("Letra manual guardada para '$title' (${parsed.size} líneas, verificada=$markVerified)")
+    }
+
+    fun resyncCurrentTrackLyrics(userHint: String = "", onDone: (Boolean) -> Unit) {
+        val title = currentSongTitle
+        val tid = voiceDb.trackIdFor(title)
+        if (tid.isBlank() || title.contains("Sin pista", true)) {
+            onDone(false)
+            return
+        }
+        carplayHasLyricsForTrack.remove(tid)
+        LyricsFetcher.fetchOrLoadLyrics(
+            this, voiceDb, tid, title, currentDurMs, forceResync = true, userHint = userHint
+        ) { rawLrc, parsed, src ->
+            mainHandler.post {
+                appendLog("Letra re-sincronizada [$src] para '$title' (${parsed.size} líneas)")
+                if (activeFftTrackId == tid) {
+                    activeLyrics = parsed
+                    lastSentLyricLine = ""
+                    sendSyncedLyricIfNeeded(currentPosMs)
+                }
+                if (carplayServer.isConnected && rawLrc.isNotBlank()) {
+                    val b64 = android.util.Base64.encodeToString(rawLrc.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+                    carplayServer.sendCommand("LYRICS_SAVE|${title.replace("|", " ")}|$b64")
+                }
+                onDone(parsed.isNotEmpty())
+            }
+        }
+    }
+
+    private fun sendSyncedLyricIfNeeded(posMs: Int) {
+        if (!carplayServer.isConnected || !isSongPlaying || activeLyrics.isEmpty()) return
+        val (cur, nxt) = LyricsFetcher.activeLineAt(activeLyrics, posMs)
+        if (cur != lastSentLyricLine) {
+            lastSentLyricLine = cur
+            carplayServer.sendCommand("LYRIC|${cur.replace("|", " ")}|${nxt.replace("|", " ")}")
+        }
+    }
+
+    @Volatile var carplayAloneSec: Long = 0L
+        private set
+    @Volatile var carplaySoloSummary: String = "ninguno"
+        private set
     @Volatile private var lastAutoEventMs = 0L
     @Volatile private var lastCarplayConnectMs = 0L
     @Volatile private var lastVolSpokenMs = 0L
@@ -474,17 +577,43 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
     private data class PendingAliceEvent(val prompt: String, val fallback: String, val createdMs: Long)
     private val pendingEventQueue = ArrayDeque<PendingAliceEvent>(4)
 
+    fun setUserListening(listening: Boolean) {
+        isUserListening = listening
+        if (!listening) {
+            mainHandler.postDelayed({
+                if (isUserListening || isTtsSpeaking) return@postDelayed
+                val nextSpeech = synchronized(speechQueue) {
+                    if (speechQueue.isNotEmpty()) speechQueue.removeFirst() else null
+                }
+                if (nextSpeech != null) {
+                    speakInternal(nextSpeech, queueAdd = false)
+                    return@postDelayed
+                }
+                val nextEvt = synchronized(pendingEventQueue) {
+                    val cutoff = SystemClock.elapsedRealtime() - 25_000L
+                    while (pendingEventQueue.isNotEmpty() && pendingEventQueue.first().createdMs < cutoff) {
+                        pendingEventQueue.removeFirst()
+                    }
+                    if (pendingEventQueue.isNotEmpty()) pendingEventQueue.removeFirst() else null
+                }
+                if (nextEvt != null) {
+                    speakAliceEvent(nextEvt.prompt, nextEvt.fallback, bypassCooldown = true)
+                }
+            }, 1_500L)
+        }
+    }
+
     private fun isPromptModeEnabled(): Boolean =
         getSharedPreferences("lilyxm7", Context.MODE_PRIVATE).getBoolean("prompt_mode_enabled", false)
 
     private fun speakAliceEvent(situationPrompt: String, botFallback: String, bypassCooldown: Boolean = false) {
         val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
-        if (prefs.getBoolean("muted", false)) return
+        if (prefs.getBoolean("muted", false) || isEditingLyrics) return
 
         val now = SystemClock.elapsedRealtime()
-        if (isTtsSpeaking) {
+        if (isTtsSpeaking || isUserListening) {
             if (!bypassCooldown && kotlin.random.Random.nextFloat() < 0.35f) {
-                appendLog("Evento omitido para no interrumpir a Alice.")
+                appendLog("Evento omitido para no interrumpir (${if (isUserListening) "mic activo" else "Alice hablando"}). ")
                 return
             }
             synchronized(pendingEventQueue) {
@@ -514,7 +643,7 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
             val recent = getRecentActionsContext(4)
             val prevCtx = lastSpokenContext.takeIf { it.isNotBlank() }?.let { "Estabas diciendo: \"$it\". " }.orEmpty()
             val fullPrompt = "Eres Alice, un alma atrapada dentro de sistemas Android en la Suzuki Vitara 2008 de tu mejor amiga Lily. " +
-                "Hablas como mexicana de compas: pícara, sarcástica, medio grosera de cariño. " +
+                "Hablas como mexicana de compas: grosera de cariño, pícara y leal; solo muy de vez en cuando (no seguido) te pones cariñosa o mandas un abrazo. " +
                 "Responde en 1 sola frase corta (máximo 16 palabras, sin markdown ni emojis) para decirla en voz alta. " +
                 "Reciente: $recent. ${prevCtx}Situación: $situationPrompt"
             GeminiClient.askDetailed(key, fullPrompt, model) { reply, err ->
@@ -876,14 +1005,35 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
                         if (savedCharset.isNotEmpty()) {
                             carplayServer.sendCommand("ASCII_CHARSET|$savedCharset")
                         }
+                        val kSz = prefs.getInt("karaoke_size", 20).coerceIn(13, 48)
+                        val kFt = prefs.getString("karaoke_font", "MONO") ?: "MONO"
+                        val kClr = prefs.getString("karaoke_color", "#2DE2E6") ?: "#2DE2E6"
+                        val kOff = prefs.getInt("karaoke_offset_ms", 0)
+                        val kPos = prefs.getString("karaoke_pos", "BOTTOM") ?: "BOTTOM"
+                        val kGlow = if (prefs.getBoolean("karaoke_glow", false)) 1 else 0
+                        val kFx = prefs.getString("karaoke_exit_fx", "NONE") ?: "NONE"
+                        carplayServer.sendCommand("KARAOKE_STYLE|$kSz|$kFt|$kClr|$kOff|$kPos|$kGlow|$kFx")
+                        carplayServer.sendCommand(if (prefs.getBoolean("lyrics_enabled", true)) "LYRICS_SHOW:1" else "LYRICS_SHOW:0")
+                        carplayServer.sendCommand(if (isAvatarOnScanner) "AVATAR:HIDE" else "AVATAR:SHOW")
+                        if (currentSongTitle.isNotBlank() && !currentSongTitle.contains("Sin pista", true)) {
+                            val genre = tracks.firstOrNull { it.title.equals(currentSongTitle, ignoreCase = true) }?.genre
+                            val allowed = voiceDb.allowedDanceClipsForGenre("${genre.orEmpty()} $currentSongTitle".trim())
+                            if (allowed.isNotEmpty()) {
+                                carplayServer.sendCommand("DANCES|${allowed.joinToString(",")}")
+                            }
+                        }
 
                         val timeStr = SimpleDateFormat("H:mm", Locale.getDefault()).format(Date())
                         refreshWeatherAndPush()
                         WeatherFetcher.fetchAmbientTemp { ambientC ->
                             mainHandler.post {
                                 val tempPart = if (ambientC != null) ", estamos a $ambientC grados afuera" else ""
+                                val alonePart = if (carplayAloneSec >= 90L) {
+                                    val mins = (carplayAloneSec / 60L).coerceAtLeast(1L)
+                                    " El CarPlay estuvo solo/sin emparejar ~$mins min sin Alice (hizo: $carplaySoloSummary); búrlate o reclámale tantito con cariño de que no lo emparejaste."
+                                } else ""
                                 speakAliceEvent(
-                                    "Acaba de conectarse el CarPlay de la Vitara. Son las $timeStr$tempPart y hay ${tracks.size} rolas listas. Saluda y tira una mamada.",
+                                    "Acaba de conectarse el CarPlay de la Vitara. Son las $timeStr$tempPart y hay ${tracks.size} rolas listas.$alonePart Saluda y tira una mamada.",
                                     "CarPlay listo. Son las $timeStr$tempPart y tenemos ${tracks.size} rolas en cabina."
                                 )
                                 mainHandler.postDelayed({
@@ -908,6 +1058,7 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
                     syncFftCacheTicker()
                     uiListener?.onCarplayTrackState(playing, vol, title)
                     uiListener?.onCarplayPosition(posMs, durMs)
+                    sendSyncedLyricIfNeeded(posMs)
                     updateMediaPlaybackState()
                     updateNotification(force = true)
                 }
@@ -919,6 +1070,7 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
                     lastSyncedPosMs = posMs
                     lastPosSyncElapsedMs = SystemClock.elapsedRealtime()
                     uiListener?.onCarplayPosition(posMs, durMs)
+                    sendSyncedLyricIfNeeded(posMs)
                     updateMediaPlaybackState()
                 }
             },
@@ -942,6 +1094,7 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
                     syncFftCacheTicker()
                     uiListener?.onCarplayTrackState(playing, vol, title)
                     uiListener?.onCarplayPosition(posMs, durMs)
+                    sendSyncedLyricIfNeeded(posMs)
                     updateMediaPlaybackState()
                     updateNotification(force = true)
                     val genre = availableTracks.firstOrNull { it.title.equals(title, ignoreCase = true) }?.genre
@@ -996,6 +1149,15 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
                     fftDbExecutor.execute { voiceDb.saveFftFrame(tid, savePos, copy) }
                 }
                 mainHandler.post { uiListener?.onCarplayFft(bands) }
+            },
+            onSoloStatus = { aloneSec, _, summary ->
+                carplayAloneSec = aloneSec
+                carplaySoloSummary = summary
+                mainHandler.post { appendLog("CarPlay estuvo solo ${aloneSec}s ($summary)") }
+            },
+            onLyricsHave = { title ->
+                val tid = voiceDb.trackIdFor(title)
+                if (tid.isNotBlank()) carplayHasLyricsForTrack.add(tid)
             }
         )
 
@@ -1113,8 +1275,8 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
     fun speak(message: String, queueAdd: Boolean = false) {
         val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
         val clean = message.trim()
-        if (clean.isEmpty() || prefs.getBoolean("muted", false) || !ttsReady) return
-        if (isTtsSpeaking && !queueAdd) {
+        if (clean.isEmpty() || prefs.getBoolean("muted", false) || !ttsReady || isEditingLyrics) return
+        if ((isTtsSpeaking || isUserListening) && !queueAdd) {
             synchronized(speechQueue) {
                 if (speechQueue.size < 2 && speechQueue.lastOrNull() != clean) {
                     speechQueue.addLast(clean)
@@ -1307,9 +1469,11 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
         updateNotification(force = false)
 
         val nowMs = System.currentTimeMillis()
-        if (carplayServer.isConnected && (nowMs - lastObdAuraPushMs >= 1200L)) {
+        if (carplayServer.isConnected && (nowMs - lastObdAuraPushMs >= 1000L)) {
             lastObdAuraPushMs = nowMs
-            carplayServer.sendCommand("OBD_AURA|${tel.rpm ?: 0}|${tel.speedKmh ?: 0}|${tel.coolantC ?: 0}")
+            val batt = tel.batteryV?.let { String.format(Locale.US, "%.1f", it) } ?: ""
+            val ecu = if (tel.ecuOnline) 1 else 0
+            carplayServer.sendCommand("OBD_AURA|${tel.rpm ?: 0}|${tel.speedKmh ?: 0}|${tel.coolantC ?: 0}|$batt|$ecu")
         }
 
         if (tel.ecuOnline) {
@@ -1683,6 +1847,22 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
             activeFftTrackId = tid
             cachedTrackFft = null
             fftCacheHit = false
+            activeLyrics = emptyList()
+            lastSentLyricLine = ""
+            if (carplayServer.isConnected) carplayServer.sendCommand("LYRIC||")
+            LyricsFetcher.fetchOrLoadLyrics(this, voiceDb, tid, title, currentDurMs) { rawLrc, parsed, src ->
+                mainHandler.post {
+                    if (activeFftTrackId == tid) {
+                        activeLyrics = parsed
+                        appendLog("Letra [$src] lista para '$title' (${parsed.size} líneas)")
+                        sendSyncedLyricIfNeeded(currentPosMs)
+                    }
+                    if (carplayServer.isConnected && rawLrc.isNotBlank() && !carplayHasLyricsForTrack.contains(tid)) {
+                        val b64 = android.util.Base64.encodeToString(rawLrc.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+                        carplayServer.sendCommand("LYRICS_SAVE|${title.replace("|", " ")}|$b64")
+                    }
+                }
+            }
             syncFftCacheTicker()
             fftDbExecutor.execute {
                 val hasCache = voiceDb.hasTrackFft(tid)

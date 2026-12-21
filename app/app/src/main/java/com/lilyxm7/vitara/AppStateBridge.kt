@@ -31,7 +31,7 @@ object AppStateBridge {
         - MODO PROMPT ON (Full Gemini): Gemini controla voz, saludos, cambios de rola, locución Vitara FM, comentarios de tráfico, travesuras, variables y CRUD SQLite.
         - MODO PROMPT OFF (Modo Bot local): usa reglas aprendidas en SQLite (similitud >= 70%), comandos locales, locutor RadioDjEngine y contexto en vivo (CarPlay, volumen, rola, avatar, OBD) sin llamar a Gemini (salvo botón DATO).
         - MODO ESCRITO OFFLINE (⌨): si no hay internet o falla el reconocimiento de voz por red, se abre un popup terminal para escribir comandos/mensajes; también disponible siempre con el botón ⌨ o manteniendo presionado HABLAR.
-        - SÍMBOLOS ASCII VARIADOS: [CMD:ASCII_CHARSET:CLASSIC|CYBER|RUNES|KATANA|HEARTS|BINARY|chars] cambia los caracteres del avatar, álbum y formas ASCII en cel + CarPlay.
+        - SÍMBOLOS ASCII VARIADOS Y EMOJIS: [CMD:ASCII_CHARSET:CLASSIC|CYBER|RUNES|KATANA|HEARTS|BINARY|chars] cambia caracteres del avatar/álbum/formas; [CMD:EMOJI_FX:RAIN|EXPLOSION|FOUNTAIN|SPIRAL|FLOAT|LOVE|PARTY|SYNTH|ROCK|CHILL|emojis] lanza lluvia o explosión no invasiva de emojis en cel + CarPlay.
         - REGLA DE AUDIO DUCKING: al hablar Alice (TTS) o abrir micrófono, envía DUCK:1 para bajar suavemente la música (no al mínimo) y DEBE restaurar con DUCK:0. Volumen controlado por dispositivo (STREAM_MUSIC); al mover la barra de volumen Alice solo opina ocasionalmente.
         
         3. AVATAR ASCII Y VISUALES:
@@ -42,7 +42,7 @@ object AppStateBridge {
         - voice_logs: historial de voz y respuestas (consultable con [CMD:QUERY_MEMORY:...]).
         - voice_rules: respuestas aprendidas (usuario, Gemini y eventos: bache, velocidad, aburrimiento, clones, fractales, ki).
         - radio_phrases: frases INTRO/DROP de cabina.
-        - track_facts: datos curiosos cacheados por canción.
+        - track_facts & track_lyrics: datos curiosos y letras sincronizadas (LRC vía LRCLIB/Gemini) cacheadas por canción.
         - dance_rules & animation_catalog: qué bailes/clips corresponden a cada género y situación.
         - fft_cache: espectros FFT cacheados por canción.
         - ascii_shapes: fractales/formas geométricas ASCII cacheadas (sierpinski, mandelbrot, koch_star, spiral_galaxy, cube_3d, torus, diamond, sacred_hex).
@@ -58,6 +58,9 @@ object AppStateBridge {
         - Ping-Pong Dual-Screen con camuflaje ASCII, explosiones MIDI + vibración controlable (intensidad/duración).
         - Clima/noche ASCII en fondo, aburrimiento con apertura automática de micrófono.
         - REGLA DE DENSIDAD/DETALLE ASCII: escala 1..10 donde 10 = máximo detalle (default) y 1 = menos detalle. La IA puede jugar temporalmente con [CMD:AVATAR_DENSITY:nivel] solo bajando hasta 3 puntos respecto al valor guardado y regresando automáticamente al valor guardado (sin sobrescribirlo).
+        - MODO CONDUCCIÓN Y SEGURIDAD (>=20 km/h): el botón 🚗 activa Modo Conducción (UI limpia con telemetría, música y voz). Arriba de 20 km/h o en Modo Conducción se pausan travesuras y caos de UI que muevan/tapen controles.
+        - VOLUMEN BIDIRECCIONAL: la barra controla STREAM_MUSIC del dispositivo y también se actualiza si cambian los botones físicos del estéreo/volante.
+        - HUD OBD2 Y LETRAS EN CARPLAY: cuando Alice pasa al celular, MonCarPlay muestra HUD OBD2 animado (velocímetro, RPM, temp, batería) y letras sincronizadas LRC (`LYRIC|...`) respetando el tema Light/Dark.
         - REGLA DE TRAVESURAS CARPLAY: nunca ejecutar travesuras de CarPlay cuando carplay_connected=false.
     """.trimIndent()
 
@@ -89,6 +92,9 @@ object AppStateBridge {
             AppVarEntry("ascii_zoom_idx", "Zoom ASCII (0-4)", prefs.getInt("ascii_zoom_idx", 0).coerceIn(0, 4).toString(), "int"),
             AppVarEntry("vib_intensity", "Intensidad Vibración (10-100%)", prefs.getInt("vib_intensity", 85).coerceIn(10, 100).toString(), "int"),
             AppVarEntry("vib_duration_scale", "Duración Vibración (50-250%)", prefs.getInt("vib_duration_scale", 120).coerceIn(50, 250).toString(), "int"),
+            AppVarEntry("karaoke_size", "Tamaño Karaoke (13-36 sp)", prefs.getInt("karaoke_size", 20).coerceIn(13, 36).toString(), "int"),
+            AppVarEntry("karaoke_font", "Fuente Karaoke", prefs.getString("karaoke_font", "MONO") ?: "MONO", "string"),
+            AppVarEntry("karaoke_color", "Color Karaoke (#RRGGBB)", prefs.getString("karaoke_color", "#2DE2E6") ?: "#2DE2E6", "string"),
             AppVarEntry("freq_ui_colors_enabled", "Flashes UI por Frecuencias", prefs.getBoolean("freq_ui_colors_enabled", true).toString(), "bool"),
             AppVarEntry("gforce_live_enabled", "Sensor Fuerzas G en Vivo", prefs.getBoolean("gforce_live_enabled", true).toString(), "bool"),
             AppVarEntry("ui_flash_cooldown_sec", "Cooldown Flashes UI (seg)", prefs.getInt("ui_flash_cooldown_sec", 3).coerceIn(1, 120).toString(), "int"),
@@ -131,7 +137,7 @@ object AppStateBridge {
 
         val obdCompact = "ecu=${tel.ecuOnline}, temp=${tel.coolantC ?: "--"}°C, rpm=${tel.rpm ?: "--"}, vel=${tel.speedKmh ?: 0}km/h, bat=${tel.batteryV ?: "--"}V"
         val carplayCompact = if (server.isConnected) {
-            "ENLAZADO(vol=${server.currentVolume}%, rolas=${service.availableTracks.size}, play=${service.isSongPlaying}, rola=${service.currentSongTitle})"
+            "ENLAZADO(vol=${server.currentVolume}%, rolas=${service.availableTracks.size}, play=${service.isSongPlaying}, rola=${service.currentSongTitle}, soloPrev=${service.carplayAloneSec}s[${service.carplaySoloSummary}])"
         } else {
             "DESCONECTADO"
         }

@@ -123,7 +123,7 @@ data class TablePageResult(
  * frases de radio, datos de canciones, reglas de baile, catálogo/situaciones de animaciones,
  * sugerencias de mejora, caché FFT, formas/fractales ASCII, sondas OBD2 y respaldo completo.
  */
-class VoiceHistoryDb(context: Context) : SQLiteOpenHelper(context, "lilyxm7_voice.db", null, 12) {
+class VoiceHistoryDb(context: Context) : SQLiteOpenHelper(context, "lilyxm7_voice.db", null, 13) {
     private val appContext = context.applicationContext
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -196,7 +196,10 @@ class VoiceHistoryDb(context: Context) : SQLiteOpenHelper(context, "lilyxm7_voic
             Triple("avienta un fractal", "¡Ahí te va un fractal ASCII! [CMD:ASCII_SHAPE:mandelbrot|1]", "Regla inicial de fractal"),
             Triple("resumen del viaje", "Consultando la caja negra de tu viaje, Lily. [CMD:TRIP_SUMMARY]", "Regla inicial de caja negra"),
             Triple("sin internet", "Sin internet uso el popup escrito (⌨) para que me escribas comandos en corto.", "Regla inicial de modo escrito offline"),
-            Triple("se quedo bajada la musica", "Restaurando audio de cabina por si se quedó en ducking.", "Regla inicial de restauración de audio DUCK:0")
+            Triple("se quedo bajada la musica", "Restaurando audio de cabina por si se quedó en ducking.", "Regla inicial de restauración de audio DUCK:0"),
+            Triple("dame un beso", "Órale pinche cursi, ven pa' acá... muah, ahí te va tu besote y abrazo, maneja bien mi Lily.", "Regla inicial cariñosa-grosera"),
+            Triple("abrazame", "Ven pinche Lily preciosa, te mando un abrazote gigante en la Vitara, aquí ando contigo siempre.", "Regla inicial cariñosa-grosera"),
+            Triple("te quiero", "Yo más pinche mensa hermosa, muah. Ahora sí échale ganas al volante.", "Regla inicial cariñosa-grosera")
         )
         for ((trig, rep, note) in defaults) {
             val cv = ContentValues().apply {
@@ -279,6 +282,73 @@ class VoiceHistoryDb(context: Context) : SQLiteOpenHelper(context, "lilyxm7_voic
         )
         seedDefaultRadioPhrases(db)
         seedDefaultDanceRules(db)
+        ensureLyricsTable(db)
+    }
+
+    fun ensureLyricsTable(db: SQLiteDatabase = writableDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS track_lyrics (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                track_id TEXT NOT NULL UNIQUE,
+                track_title TEXT NOT NULL,
+                lrc_text TEXT NOT NULL,
+                source TEXT NOT NULL,
+                ts INTEGER NOT NULL,
+                changed_by TEXT NOT NULL DEFAULT 'SYSTEM',
+                change_note TEXT NOT NULL DEFAULT ''
+            )
+            """.trimIndent()
+        )
+    }
+
+    fun getTrackLyrics(trackId: String): String? = runCatching {
+        val db = readableDatabase
+        ensureLyricsTable(writableDatabase)
+        db.rawQuery("SELECT lrc_text FROM track_lyrics WHERE track_id = ? LIMIT 1", arrayOf(trackId)).use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull()
+
+    fun saveTrackLyrics(trackId: String, trackTitle: String, lrcText: String, source: String, note: String = "Letra sincronizada LRC") {
+        if (trackId.isBlank() || lrcText.isBlank()) return
+        runCatching {
+            val db = writableDatabase
+            ensureLyricsTable(db)
+            val cv = ContentValues().apply {
+                put("track_id", trackId)
+                put("track_title", trackTitle.take(120))
+                put("lrc_text", lrcText)
+                put("source", source)
+                put("ts", System.currentTimeMillis())
+                put("changed_by", source)
+                put("change_note", note)
+            }
+            db.insertWithOnConflict("track_lyrics", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+    }
+
+    fun isTrackLyricsVerified(trackId: String): Boolean = runCatching {
+        if (trackId.isBlank()) return false
+        ensureLyricsTable(writableDatabase)
+        readableDatabase.rawQuery(
+            "SELECT change_note FROM track_lyrics WHERE track_id = ? LIMIT 1",
+            arrayOf(trackId)
+        ).use { c ->
+            c.moveToFirst() && (c.getString(0)?.contains("VERIFICADA", true) == true)
+        }
+    }.getOrDefault(false)
+
+    fun markTrackLyricsVerified(trackId: String, verified: Boolean) {
+        if (trackId.isBlank()) return
+        runCatching {
+            ensureLyricsTable(writableDatabase)
+            val cv = ContentValues().apply {
+                put("changed_by", "USER")
+                put("change_note", if (verified) "VERIFICADA_OK" else "Letra sincronizada LRC")
+            }
+            writableDatabase.update("track_lyrics", cv, "track_id = ?", arrayOf(trackId))
+        }
     }
 
     private fun seedDefaultDanceRules(db: SQLiteDatabase) {

@@ -81,6 +81,7 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
     private lateinit var coverBgView: ImageView
     private lateinit var asciiBackdrop: AsciiRainBackdropView
     private lateinit var scrollView: ScrollView
+    private lateinit var emojiOverlay: EmojiRainOverlayView
     private lateinit var rootLayout: LinearLayout
     private var appVersion = "2.2.0"
 
@@ -107,6 +108,8 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
     private lateinit var btnPrev: Button
     private lateinit var btnTogglePlay: Button
     private lateinit var btnNext: Button
+    private lateinit var btnLyrics: Button
+    private lateinit var btnKaraokeStyle: Button
     private lateinit var voiceSpinner: Spinner
     private lateinit var btnDisconnect: Button
     private lateinit var btnStopBg: Button
@@ -130,6 +133,11 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
     private lateinit var btnConfig: Button
     private lateinit var btnAvatarCtrl: Button
     private lateinit var btnLab: Button
+    private lateinit var btnDriveMode: Button
+    private lateinit var btnMenuDrawer: Button
+    private lateinit var toolsDrawerRow: LinearLayout
+    private var toolsDrawerOpen = false
+    private var drivingModeEnabled = false
     private lateinit var avatarCtrlBar: LinearLayout
     private lateinit var invaderOverlay: LinearLayout
     private lateinit var invaderSkullView: MatrixSkullView
@@ -261,6 +269,11 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
     }
 
     private fun triggerRandomPhysicsUiChaos(sourceLabel: String) {
+        val spd = svc()?.latestTelemetry?.speedKmh ?: 0
+        if (drivingModeEnabled || (spd >= 20 && !sourceLabel.contains("Lab", ignoreCase = true))) {
+            svc()?.logEvent("Caos UI omitido por seguridad (vel=${spd}km/h, drive=$drivingModeEnabled)")
+            return
+        }
         val pick = kotlin.random.Random.nextInt(7)
         val over = android.view.animation.OvershootInterpolator(1.9f)
         val bounce = android.view.animation.BounceInterpolator()
@@ -624,6 +637,10 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         ))
         rootFrame.addView(asciiBackdrop)
         rootFrame.addView(scrollView)
+        emojiOverlay = EmojiRainOverlayView(this)
+        rootFrame.addView(emojiOverlay, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+        ))
 
         val avatarFrames = listOf(
             R.drawable.lily_pose_idle,
@@ -869,6 +886,18 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
             animateTap(it)
             showBotLabDialog()
         }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(4) }
+        drivingModeEnabled = prefs.getBoolean("driving_mode_enabled", false)
+        btnDriveMode = makePillButton(if (drivingModeEnabled) "🚗 ON" else "🚗") {
+            animateTap(it)
+            drivingModeEnabled = !drivingModeEnabled
+            savePref { putBoolean("driving_mode_enabled", drivingModeEnabled) }
+            applyDrivingModeUI()
+            Toast.makeText(
+                this,
+                if (drivingModeEnabled) "Modo Conducción ON (UI limpia y segura)" else "Modo Conducción OFF",
+                Toast.LENGTH_SHORT
+            ).show()
+        }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(4) }
         btnTheme = makePillButton("☾") {
             animateTap(it)
             setAppTheme(!isDark, announce = false)
@@ -882,15 +911,42 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                 svc()?.stopSpeaking()
             }
         }.apply { (layoutParams as LinearLayout.LayoutParams).marginStart = dp(4) }
+        btnMenuDrawer = makePillButton("☰") {
+            animateTap(it)
+            toolsDrawerOpen = !toolsDrawerOpen
+            toolsDrawerRow.visibility = if (toolsDrawerOpen) View.VISIBLE else View.GONE
+            btnMenuDrawer.text = if (toolsDrawerOpen) "✕" else "☰"
+        }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(4) }
+
+        toolsDrawerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(4), 0, dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        btnAvatarCtrl.text = "🎭 AVATAR"
+        btnConfig.text = "⚙ CONFIG"
+        btnGeminiKey.text = "🧠 IA"
+        btnDb.text = "🗄 BD"
+        btnLab.text = "🧪 LAB"
+        listOf(btnAvatarCtrl, btnConfig, btnGeminiKey, btnDb, btnLab).forEachIndexed { idx, b ->
+            b.layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                if (idx < 4) marginEnd = dp(4)
+            }
+            toolsDrawerRow.addView(b)
+        }
+
         header.addView(titleText)
-        header.addView(btnAvatarCtrl)
-        header.addView(btnConfig)
-        header.addView(btnGeminiKey)
-        header.addView(btnDb)
-        header.addView(btnLab)
+        header.addView(btnMenuDrawer)
+        header.addView(btnDriveMode)
         header.addView(btnTheme)
         header.addView(btnMute)
         rootLayout.addView(header)
+        rootLayout.addView(toolsDrawerRow)
 
         statusPill = TextView(this).apply {
             text = "● CONECTA EL VLINKER FS POR OTG"
@@ -976,35 +1032,64 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
             setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
             setPadding(0, dp(4), 0, dp(10))
         }
-        val mediaRow = LinearLayout(this).apply {
+        val transportRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(6))
+        }
+        val mediaToolsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 0, 0, dp(6))
         }
         btnPrev = makeActionButton("⏮") {
             animateTap(it)
             svc()?.carplayServer?.sendCommand("PREV")
-        }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6) }
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(6) } }
         btnTogglePlay = makeActionButton("⏯") {
             animateTap(it)
             svc()?.carplayServer?.sendCommand("TOGGLE")
-        }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6) }
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(46), 1.4f).apply { marginEnd = dp(6) } }
         btnNext = makeActionButton("⏭") {
             animateTap(it)
             svc()?.carplayServer?.sendCommand("NEXT")
-        }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6) }
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f) }
+
         btnTracks = makeActionButton("📃 ROLAS") {
             animateTap(it)
             showTracksCatalogDialog()
-        }.apply { (layoutParams as LinearLayout.LayoutParams).apply { weight = 1.2f; marginEnd = dp(6) } }
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(40), 1.15f).apply { marginEnd = dp(6) } }
         btnFact = makeActionButton("🎵 DATO") {
             animateTap(it)
             fetchAndSpeakTrackFact()
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) } }
+        val lyricsOnInit = prefs.getBoolean("lyrics_enabled", true)
+        btnLyrics = makeActionButton(if (lyricsOnInit) "📝 LETRA" else "📝 OFF") {
+            animateTap(it)
+            val next = !getSharedPreferences("lilyxm7", Context.MODE_PRIVATE).getBoolean("lyrics_enabled", true)
+            savePref { putBoolean("lyrics_enabled", next) }
+            btnLyrics.text = if (next) "📝 LETRA" else "📝 OFF"
+            svc()?.carplayServer?.sendCommand(if (next) "LYRICS_SHOW:1" else "LYRICS_SHOW:0")
+            Toast.makeText(this, if (next) "Letras activadas en CarPlay" else "Letras ocultas en CarPlay", Toast.LENGTH_SHORT).show()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) }
+            setOnLongClickListener {
+                animateTap(it)
+                showKaraokeOptionsDialog()
+                true
+            }
         }
-        mediaRow.addView(btnPrev)
-        mediaRow.addView(btnTogglePlay)
-        mediaRow.addView(btnNext)
-        mediaRow.addView(btnTracks)
-        mediaRow.addView(btnFact)
+        btnKaraokeStyle = makeActionButton("🎤") {
+            animateTap(it)
+            showKaraokeOptionsDialog()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(40))
+        }
+        transportRow.addView(btnPrev)
+        transportRow.addView(btnTogglePlay)
+        transportRow.addView(btnNext)
+        mediaToolsRow.addView(btnTracks)
+        mediaToolsRow.addView(btnFact)
+        mediaToolsRow.addView(btnLyrics)
+        mediaToolsRow.addView(btnKaraokeStyle)
 
         btnMic = makeActionButton("🎙 HABLAR") {
             animateTap(it)
@@ -1048,7 +1133,8 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
             )
         }
         musicControlsGroup.addView(nowPlayingText)
-        musicControlsGroup.addView(mediaRow)
+        musicControlsGroup.addView(transportRow)
+        musicControlsGroup.addView(mediaToolsRow)
 
         // Línea de tiempo de la rola
         val timeRow = LinearLayout(this).apply {
@@ -1335,10 +1421,561 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         applyMonospaceTree(configPanel)
         applyMonospaceTree(avatarCtrlBar)
         setContentView(rootFrame)
+        if (drivingModeEnabled) applyDrivingModeUI()
         animateTerminalBoot()
     }
 
     private var avatarCtrlDialog: AlertDialog? = null
+
+    private fun makeCyberDialogButton(
+        label: String,
+        accentHex: String = "#00E5FF",
+        compact: Boolean = false,
+        onClick: (Button) -> Unit
+    ): Button {
+        val accent = Color.parseColor(accentHex)
+        val fill = if (isDark) Color.parseColor("#111D28") else Color.parseColor("#E6F0F7")
+        val txtColor = if (isDark) Color.WHITE else Color.parseColor("#0B1A24")
+        val bg = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+            cornerRadius = dp(8).toFloat()
+            setColor(fill)
+            setStroke(dp(1), accent)
+        }
+        return Button(this).apply {
+            text = label
+            isAllCaps = false
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            textSize = if (compact) 11f else 12f
+            setTextColor(txtColor)
+            background = bg
+            minHeight = 0
+            minimumHeight = 0
+            minWidth = 0
+            minimumWidth = 0
+            val padH = if (compact) dp(8) else dp(12)
+            val padV = if (compact) dp(6) else dp(9)
+            setPadding(padH, padV, padH, padV)
+            setOnClickListener { onClick(this) }
+        }
+    }
+
+    private fun showKaraokeOptionsDialog() {
+        val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+        var sz = prefs.getInt("karaoke_size", 20).coerceIn(13, 48)
+        var ft = prefs.getString("karaoke_font", "MONO") ?: "MONO"
+        var clr = prefs.getString("karaoke_color", "#2DE2E6") ?: "#2DE2E6"
+        var offMs = prefs.getInt("karaoke_offset_ms", 0).coerceIn(-6000, 6000)
+        var pos = prefs.getString("karaoke_pos", "BOTTOM") ?: "BOTTOM"
+        var glow = prefs.getBoolean("karaoke_glow", false)
+        var exitFx = prefs.getString("karaoke_exit_fx", "NONE") ?: "NONE"
+
+        fun push() {
+            savePref {
+                putInt("karaoke_size", sz)
+                putString("karaoke_font", ft)
+                putString("karaoke_color", clr)
+                putInt("karaoke_offset_ms", offMs)
+                putString("karaoke_pos", pos)
+                putBoolean("karaoke_glow", glow)
+                putString("karaoke_exit_fx", exitFx)
+            }
+            val glowBit = if (glow) 1 else 0
+            svc()?.carplayServer?.sendCommand("KARAOKE_STYLE|$sz|$ft|$clr|$offMs|$pos|$glowBit|$exitFx")
+        }
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(8))
+        }
+        val szLbl = TextView(this).apply {
+            text = "Tamaño subtítulos karaoke: $sz sp"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+        }
+        val seek = SeekBar(this).apply {
+            max = 35 // 13..48 sp
+            progress = (sz - 13).coerceIn(0, 35)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    sz = 13 + p
+                    szLbl.text = "Tamaño subtítulos karaoke: $sz sp"
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) { push() }
+            })
+        }
+        val fonts = listOf("MONO", "SANS", "SERIF", "CONDENSED")
+        val btnFont = makeCyberDialogButton("🔤 Fuente: $ft", "#00E5FF") { b ->
+            ft = fonts[(fonts.indexOf(ft) + 1) % fonts.size]
+            b.text = "🔤 Fuente: $ft"
+            push()
+        }
+        val hexInput = EditText(this).apply {
+            hint = "Color hex (#RRGGBB)"
+            setText(clr)
+        }
+        val colors = listOf("#2DE2E6" to "Cyan", "#FF2A6D" to "Magenta", "#F9C80E" to "Oro", "#00FF41" to "Matrix", "#FFFFFF" to "Blanco")
+        val btnClr = makeCyberDialogButton("🎨 Color rápido: ${colors.firstOrNull { it.first.equals(clr, true) }?.second ?: clr}", "#9C1B57") { b ->
+            val idx = colors.indexOfFirst { it.first.equals(clr, true) }
+            val next = colors[(idx + 1) % colors.size]
+            clr = next.first
+            b.text = "🎨 Color rápido: ${next.second}"
+            hexInput.setText(clr)
+            push()
+        }
+        val offLbl = TextView(this).apply {
+            text = String.format(Locale.US, "Ajuste de tiempo: %+.1f s", offMs / 1000f)
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, dp(8), 0, 0)
+        }
+        val offSeek = SeekBar(this).apply {
+            max = 24 // -6.0s .. +6.0s en pasos de 0.5s
+            progress = ((offMs + 6000) / 500).coerceIn(0, 24)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    offMs = -6000 + p * 500
+                    offLbl.text = String.format(Locale.US, "Ajuste de tiempo: %+.1f s", offMs / 1000f)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) { push() }
+            })
+        }
+        val btnResync = makeCyberDialogButton("🔄 Re-sincronizar letra automático", "#F9C80E") {
+            Toast.makeText(this@MainActivity, "Buscando / re-sincronizando letra...", Toast.LENGTH_SHORT).show()
+            svc()?.resyncCurrentTrackLyrics { ok ->
+                Toast.makeText(
+                    this@MainActivity,
+                    if (ok) "Letra re-sincronizada" else "No se encontró otra letra",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+        val btnPromptResync = makeCyberDialogButton("🧠 Explicar / corregir letra con IA", "#FF2A6D") {
+            val promptBox = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(10), dp(14), dp(4))
+            }
+            val hintInfo = TextView(this@MainActivity).apply {
+                text = "Dile a Gemini qué canción/versión es realmente, en qué segundo empieza la voz, o pega la letra correcta:"
+                textSize = 12f
+                setPadding(0, 0, 0, dp(8))
+            }
+            val inp = EditText(this@MainActivity).apply {
+                hint = "Ej: Es 'Nombre - Artista' versión en vivo, entra a cantar en 0:22, el coro dice..."
+                minLines = 4
+                maxLines = 8
+                gravity = Gravity.TOP or Gravity.START
+            }
+            promptBox.addView(hintInfo)
+            promptBox.addView(inp)
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("🧠 Prompt de Letra para Gemini")
+                .setView(promptBox)
+                .setPositiveButton("🚀 Sincronizar con IA") { _, _ ->
+                    val hintTxt = inp.text.toString().trim()
+                    if (hintTxt.isEmpty()) {
+                        Toast.makeText(this@MainActivity, "Escribe una pista o letra primero", Toast.LENGTH_SHORT).show()
+                        return@setPositiveButton
+                    }
+                    Toast.makeText(this@MainActivity, "Gemini sincronizando con tu prompt...", Toast.LENGTH_SHORT).show()
+                    svc()?.resyncCurrentTrackLyrics(userHint = hintTxt) { ok ->
+                        Toast.makeText(
+                            this@MainActivity,
+                            if (ok) "Letra corregida y enviada al CarPlay ✅" else "Gemini no devolvió LRC válido (revisa tu API key)",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+                .setNegativeButton("Cancelar", null)
+                .show()
+        }
+        val svcRef = svc()
+        val curTitle = svcRef?.currentSongTitle.orEmpty()
+        val db = svcRef?.voiceDb ?: VoiceHistoryDb(this)
+        val tid = if (curTitle.isNotBlank() && !curTitle.contains("Sin pista", true)) db.trackIdFor(curTitle) else ""
+        var isVerified = tid.isNotEmpty() && db.isTrackLyricsVerified(tid)
+
+        val btnVerify = makeCyberDialogButton(
+            if (isVerified) "✅ Sincronía verificada (toca para quitar)" else "☑ Marcar esta rola como bien sincronizada",
+            "#00FF9D"
+        ) { b ->
+            if (tid.isEmpty()) return@makeCyberDialogButton
+            isVerified = !isVerified
+            db.markTrackLyricsVerified(tid, isVerified)
+            b.text = if (isVerified) "✅ Sincronía verificada (toca para quitar)" else "☑ Marcar esta rola como bien sincronizada"
+            Toast.makeText(
+                this@MainActivity,
+                if (isVerified) "Letra marcada como bien sincronizada ✅" else "Marca quitada",
+                Toast.LENGTH_SHORT
+            ).show()
+        }.apply { isEnabled = tid.isNotEmpty() }
+
+        var dlgRef: AlertDialog? = null
+        val btnOpenEditor = makeCyberDialogButton("🎛 Editor Timeline de Karaoke", "#00E5FF") {
+            dlgRef?.dismiss()
+            showKaraokeEditorDialog()
+        }.apply { isEnabled = tid.isNotEmpty() }
+
+        fun withTopMargin(v: android.view.View, topDp: Int = 6): android.view.View {
+            v.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(topDp) }
+            return v
+        }
+        val posOptions = listOf("BOTTOM" to "Abajo", "CENTER" to "Centrada", "TOP" to "Arriba")
+        val btnPos = makeCyberDialogButton("📍 Posición: ${posOptions.firstOrNull { it.first == pos }?.second ?: "Abajo"}", "#00E5FF") { b ->
+            val idx = posOptions.indexOfFirst { it.first == pos }
+            val next = posOptions[(idx + 1) % posOptions.size]
+            pos = next.first
+            b.text = "📍 Posición: ${next.second}"
+            push()
+        }
+        val btnGlow = makeCyberDialogButton(if (glow) "✨ Brillo Neón: ON" else "✨ Brillo Neón: OFF", "#00FF9D") { b ->
+            glow = !glow
+            b.text = if (glow) "✨ Brillo Neón: ON" else "✨ Brillo Neón: OFF"
+            push()
+        }
+        val fxOptions = listOf("NONE" to "Normal", "FALL" to "Caída", "EXPLODE" to "Explosión", "SLIDE" to "Deslizar")
+        val btnExitFx = makeCyberDialogButton("💥 Efecto salida: ${fxOptions.firstOrNull { it.first == exitFx }?.second ?: "Normal"}", "#FF2A6D") { b ->
+            val idx = fxOptions.indexOfFirst { it.first == exitFx }
+            val next = fxOptions[(idx + 1) % fxOptions.size]
+            exitFx = next.first
+            b.text = "💥 Efecto salida: ${next.second}"
+            push()
+        }
+
+        box.addView(szLbl)
+        box.addView(seek)
+        box.addView(offLbl)
+        box.addView(offSeek)
+        box.addView(withTopMargin(btnFont, 8))
+        box.addView(withTopMargin(btnClr, 6))
+        box.addView(hexInput)
+        box.addView(withTopMargin(btnPos, 6))
+        box.addView(withTopMargin(btnGlow, 6))
+        box.addView(withTopMargin(btnExitFx, 6))
+        box.addView(withTopMargin(btnVerify, 8))
+        box.addView(withTopMargin(btnOpenEditor, 6))
+        box.addView(withTopMargin(btnResync, 6))
+        box.addView(withTopMargin(btnPromptResync, 6))
+
+        val optWrap = ScrollView(this).apply { addView(box) }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("🎤 Opciones de Karaoke (CarPlay)")
+            .setView(optWrap)
+            .setPositiveButton("Aplicar") { _, _ ->
+                val rawHex = hexInput.text.toString().trim()
+                if (rawHex.startsWith("#") && rawHex.length in 7..9) clr = rawHex
+                push()
+                Toast.makeText(this, "Estilo Karaoke actualizado", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cerrar", null)
+            .create()
+        dlgRef = dlg
+        dlg.show()
+    }
+
+    private fun showKaraokeEditorDialog() {
+        val service = svc()
+        val title = service?.currentSongTitle.orEmpty()
+        if (service == null || title.isBlank() || title.contains("Sin pista", true)) {
+            Toast.makeText(this, "Reproduce una canción primero para editar su letra", Toast.LENGTH_SHORT).show()
+            return
+        }
+        // Silenciar IA (Gemini) y Bot local mientras dure la edición
+        service.setEditingLyrics(true)
+
+        val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+        val tid = service.voiceDb.trackIdFor(title)
+        val draftLrc = if (tid.isNotBlank()) prefs.getString("editor_draft_$tid", null)?.takeIf { it.isNotBlank() } else null
+        val rawLrc = draftLrc ?: service.getActiveLyricsText().orEmpty()
+        if (draftLrc != null) {
+            Toast.makeText(this, "Borrador anterior restaurado", Toast.LENGTH_SHORT).show()
+        }
+        val parsed = LyricsFetcher.parseLrc(rawLrc).sortedBy { it.first }
+        val estDur = service.currentDurMs.coerceAtLeast(
+            (parsed.lastOrNull()?.first ?: 0) + 10_000
+        ).coerceAtLeast(60_000)
+
+        // Convertir líneas LRC + marcadores ♪ a bloques [startMs, endMs]
+        val blocks = mutableListOf<KaraokeTimelineView.LyricBlock>()
+        for (i in parsed.indices) {
+            val (ms, txt) = parsed[i]
+            if (LyricsFetcher.isInstrumentalMarker(txt)) continue
+            val nextItem = parsed.getOrNull(i + 1)
+            val endMs = if (nextItem != null) {
+                nextItem.first.coerceAtLeast(ms + 400)
+            } else {
+                (ms + 4500).coerceAtMost(estDur)
+            }
+            blocks.add(KaraokeTimelineView.LyricBlock(ms, endMs, txt))
+        }
+        if (blocks.isEmpty()) {
+            blocks.add(KaraokeTimelineView.LyricBlock(0, 4000.coerceAtMost(estDur), "Nueva línea"))
+        }
+        var selectedIdx = if (tid.isNotBlank()) prefs.getInt("editor_sel_$tid", 0).coerceIn(0, blocks.lastIndex) else 0
+        val savedZoom = if (tid.isNotBlank()) prefs.getFloat("editor_zoom_$tid", -1f) else -1f
+        val savedScroll = if (tid.isNotBlank()) prefs.getFloat("editor_scroll_$tid", -1f) else -1f
+
+        fun fmtMs(ms: Int): String {
+            val safe = ms.coerceAtLeast(0)
+            val totSec = safe / 1000
+            val cs = (safe % 1000) / 10
+            return String.format(Locale.US, "%02d:%02d.%02d", totSec / 60, totSec % 60, cs)
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(4))
+            setBackgroundColor(Color.parseColor(if (isDark) "#0B1117" else "#F4F7FA"))
+        }
+        val posHeader = TextView(this).apply {
+            textSize = 12f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isDark) "#00E5FF" else "#0D47A1"))
+            setPadding(0, 0, 0, dp(2))
+        }
+        val selInfo = TextView(this).apply {
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(if (isDark) "#B0BEC5" else "#37474F"))
+            setPadding(0, 0, 0, dp(6))
+        }
+
+        val timeline = KaraokeTimelineView(this).apply {
+            applyTheme(isDark, Color.parseColor("#00E5FF"), Color.parseColor("#9C1B57"))
+            setBlocks(blocks, selectedIdx)
+            setPlaybackState(service.currentPosMs, estDur)
+            onSeekRequested = { targetMs ->
+                service.carplayServer.sendCommand("SEEK:$targetMs")
+            }
+            if (savedZoom > 0f || savedScroll >= 0f) {
+                post { restoreViewportState(savedZoom, savedScroll) }
+            }
+        }
+
+        val blockEditInput = EditText(this).apply {
+            hint = "Escribe aquí el texto del bloque seleccionado..."
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(if (isDark) "#FFFFFF" else "#0B1A24"))
+            setHintTextColor(Color.parseColor("#6E8799"))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.parseColor(if (isDark) "#111D28" else "#E6F0F7"))
+                setStroke(dp(1), Color.parseColor("#00E5FF"))
+            }
+        }
+        var syncingInput = false
+        blockEditInput.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {
+                if (syncingInput) return
+                val b = blocks.getOrNull(selectedIdx) ?: return
+                b.text = s?.toString().orEmpty()
+                timeline.invalidate()
+                selInfo.text = "🔇 IA/Bot silenciados · Bloque #${selectedIdx + 1}: [${fmtMs(b.startMs)} → ${fmtMs(b.endMs)}]"
+            }
+        })
+
+        fun refreshSelInfo(syncEditText: Boolean = true) {
+            val b = blocks.getOrNull(selectedIdx)
+            selInfo.text = if (b != null) {
+                "🔇 IA/Bot silenciados · Bloque #${selectedIdx + 1}: [${fmtMs(b.startMs)} → ${fmtMs(b.endMs)}]"
+            } else {
+                "🔇 IA/Bot silenciados · Arrastra los bordes para estirar/reducir"
+            }
+            if (syncEditText && b != null && blockEditInput.text.toString() != b.text) {
+                syncingInput = true
+                blockEditInput.setText(b.text)
+                blockEditInput.setSelection(b.text.length)
+                syncingInput = false
+            }
+        }
+
+        timeline.onBlockSelected = { idx ->
+            selectedIdx = idx
+            refreshSelInfo(syncEditText = true)
+        }
+        timeline.onBlockEditRequested = { idx ->
+            selectedIdx = idx
+            refreshSelInfo(syncEditText = true)
+            blockEditInput.requestFocus()
+            blockEditInput.setSelection(blockEditInput.text.length)
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+            imm?.showSoftInput(blockEditInput, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+        }
+        timeline.onBlocksChanged = {
+            refreshSelInfo(syncEditText = false)
+        }
+
+        fun addCtrlBtn(row: LinearLayout, label: String, accentHex: String, onClick: () -> Unit) {
+            val b = makeCyberDialogButton(label, accentHex, compact = true) { onClick() }
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = dp(5) }
+            row.addView(b, lp)
+        }
+
+        val ctrlRow1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        addCtrlBtn(ctrlRow1, "⏯ Play/Pausa", "#00E5FF") {
+            service.carplayServer.sendCommand("TOGGLE")
+        }
+        addCtrlBtn(ctrlRow1, "◀ Inicio aquí", "#00FF9D") {
+            val b = blocks.getOrNull(selectedIdx) ?: return@addCtrlBtn
+            val pos = service.currentPosMs.coerceAtLeast(0)
+            val minS = if (selectedIdx > 0) blocks[selectedIdx - 1].endMs else 0
+            b.startMs = pos.coerceIn(minS, (b.endMs - 300).coerceAtLeast(minS))
+            timeline.invalidate()
+            refreshSelInfo(syncEditText = false)
+        }
+        addCtrlBtn(ctrlRow1, "Fin aquí ▶", "#9C1B57") {
+            val b = blocks.getOrNull(selectedIdx) ?: return@addCtrlBtn
+            val pos = service.currentPosMs.coerceAtLeast(b.startMs + 300)
+            val maxE = if (selectedIdx < blocks.lastIndex) blocks[selectedIdx + 1].startMs else estDur
+            b.endMs = pos.coerceIn(b.startMs + 300, maxE.coerceAtLeast(b.startMs + 300))
+            if (selectedIdx < blocks.lastIndex) selectedIdx++
+            timeline.setSelectedIndex(selectedIdx, ensureVisible = true)
+            refreshSelInfo(syncEditText = true)
+        }
+        addCtrlBtn(ctrlRow1, "▶ Oír bloque", "#00FF9D") {
+            val b = blocks.getOrNull(selectedIdx) ?: return@addCtrlBtn
+            service.carplayServer.sendCommand("SEEK:${b.startMs}")
+            timeline.scrollToMs(b.startMs, center = true)
+        }
+
+        val ctrlRow2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(6))
+        }
+        addCtrlBtn(ctrlRow2, "➕ Bloque", "#F9C80E") {
+            val pos = service.currentPosMs.coerceAtLeast(0)
+            val newBlk = KaraokeTimelineView.LyricBlock(pos, (pos + 3200).coerceAtMost(estDur), "Nueva línea")
+            blocks.add(newBlk)
+            blocks.sortBy { it.startMs }
+            selectedIdx = blocks.indexOf(newBlk).coerceAtLeast(0)
+            timeline.setBlocks(blocks, selectedIdx)
+            timeline.scrollToMs(pos, center = true)
+            refreshSelInfo(syncEditText = true)
+            blockEditInput.requestFocus()
+            blockEditInput.selectAll()
+        }
+        addCtrlBtn(ctrlRow2, "🗑 Borrar", "#FF2A6D") {
+            if (blocks.size > 1 && selectedIdx in blocks.indices) {
+                blocks.removeAt(selectedIdx)
+                if (selectedIdx >= blocks.size) selectedIdx = (blocks.size - 1).coerceAtLeast(0)
+                timeline.setBlocks(blocks, selectedIdx)
+                refreshSelInfo(syncEditText = true)
+            }
+        }
+        addCtrlBtn(ctrlRow2, "🔍+", "#00E5FF") { timeline.zoomIn() }
+        addCtrlBtn(ctrlRow2, "🔍-", "#00E5FF") { timeline.zoomOut() }
+        addCtrlBtn(ctrlRow2, "🎯 Aguja", "#00FF9D") {
+            timeline.scrollToMs(service.currentPosMs, center = true)
+        }
+
+        refreshSelInfo(syncEditText = true)
+
+        root.addView(posHeader)
+        root.addView(selInfo)
+        root.addView(timeline)
+        val inputLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(8) }
+        root.addView(blockEditInput, inputLp)
+        root.addView(ctrlRow1)
+        root.addView(ctrlRow2)
+
+        var running = true
+        val ticker = object : Runnable {
+            override fun run() {
+                if (!running) return
+                val cur = service.currentPosMs
+                val dur = service.currentDurMs.coerceAtLeast(estDur)
+                posHeader.text = "🎵 ${title.take(26)}  ·  ⏱ ${fmtMs(cur)} / ${fmtMs(dur)}"
+                timeline.setPlaybackState(cur, dur)
+                mainHandler.postDelayed(this, 200L)
+            }
+        }
+        mainHandler.post(ticker)
+
+        val editorWrap = ScrollView(this).apply {
+            isFillViewport = true
+            addView(root)
+        }
+
+        fun buildLrcFromBlocks(): String {
+            blocks.sortBy { it.startMs }
+            val linesOut = mutableListOf<String>()
+            for (i in blocks.indices) {
+                val b = blocks[i]
+                linesOut.add("[${fmtMs(b.startMs)}]${b.text}")
+                val next = blocks.getOrNull(i + 1)
+                if (next != null && next.startMs - b.endMs >= 350) {
+                    linesOut.add("[${fmtMs(b.endMs)}]♪")
+                } else if (next == null && b.endMs + 500 < estDur) {
+                    linesOut.add("[${fmtMs(b.endMs)}]♪")
+                }
+            }
+            return linesOut.joinToString("\n")
+        }
+
+        fun persistEditorState(saveDraft: Boolean) {
+            if (tid.isBlank()) return
+            val (z, sc) = timeline.getViewportState()
+            val ed = prefs.edit()
+                .putInt("editor_sel_$tid", selectedIdx)
+                .putFloat("editor_zoom_$tid", z)
+                .putFloat("editor_scroll_$tid", sc)
+            if (saveDraft) {
+                ed.putString("editor_draft_$tid", buildLrcFromBlocks())
+            } else {
+                ed.remove("editor_draft_$tid")
+            }
+            ed.apply()
+        }
+
+        var didExplicitlySave = false
+        AlertDialog.Builder(this)
+            .setTitle("🎛 Editor Timeline de Karaoke")
+            .setView(editorWrap)
+            .setPositiveButton("💾 Guardar + ✅ Verificada") { _, _ ->
+                didExplicitlySave = true
+                running = false
+                mainHandler.removeCallbacks(ticker)
+                service.setEditingLyrics(false)
+                val lrcOut = buildLrcFromBlocks()
+                persistEditorState(saveDraft = false)
+                service.saveManualTrackLyrics(title, lrcOut, markVerified = true)
+                Toast.makeText(this, "Letra guardada, verificada y enviada al CarPlay ✅", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cerrar (guardar borrador)") { _, _ ->
+                running = false
+                mainHandler.removeCallbacks(ticker)
+                service.setEditingLyrics(false)
+                persistEditorState(saveDraft = true)
+            }
+            .setOnDismissListener {
+                running = false
+                mainHandler.removeCallbacks(ticker)
+                service.setEditingLyrics(false)
+                if (!didExplicitlySave) {
+                    persistEditorState(saveDraft = true)
+                }
+            }
+            .show()
+    }
 
     private fun showAvatarControlsDialog() {
         (avatarCtrlBar.parent as? android.view.ViewGroup)?.removeView(avatarCtrlBar)
@@ -1539,6 +2176,15 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         if (fxType == "CHARSET") {
             if (::invaderSkullView.isInitialized) invaderSkullView.setAsciiSymbolPreset(param)
             if (::asciiBackdrop.isInitialized) asciiBackdrop.setAsciiSymbolPreset(param)
+            return
+        }
+        if (fxType == "EMOJI_FX") {
+            val pat = param.substringBefore("|", "RAIN")
+            val em = param.substringAfter("|", "PARTY")
+            if (::emojiOverlay.isInitialized) {
+                emojiOverlay.bringToFront()
+                emojiOverlay.launch(pat, em)
+            }
             return
         }
         if (!::invaderSkullView.isInitialized) return
@@ -2077,6 +2723,7 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
     private val voiceTimeoutRunnable = Runnable {
         if (isListening) {
             isListening = false
+            svc()?.setUserListening(false)
             btnMic.text = "🎙 HABLAR"
             runCatching {
                 speechRecognizer?.cancel()
@@ -2214,6 +2861,7 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         if (isListening) {
             mainHandler.removeCallbacks(voiceTimeoutRunnable)
             isListening = false
+            svc()?.setUserListening(false)
             btnMic.text = "🎙 HABLAR"
             runCatching {
                 speechRecognizer?.cancel()
@@ -2236,6 +2884,7 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         }
         mainHandler.removeCallbacks(voiceTimeoutRunnable)
         isListening = true
+        svc()?.setUserListening(true)
         btnMic.text = if (preferOffline) "🎙 OFFLINE..." else "🎙 INICIANDO..."
         runCatching {
             speechRecognizer?.cancel()
@@ -2260,6 +2909,7 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                 override fun onError(error: Int) {
                     mainHandler.removeCallbacks(voiceTimeoutRunnable)
                     isListening = false
+                    svc()?.setUserListening(false)
                     btnMic.text = "🎙 HABLAR"
                     runCatching { sr.destroy() }
                     if (speechRecognizer === sr) speechRecognizer = null
@@ -2292,6 +2942,7 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                 override fun onResults(results: Bundle?) {
                     mainHandler.removeCallbacks(voiceTimeoutRunnable)
                     isListening = false
+                    svc()?.setUserListening(false)
                     btnMic.text = "🎙 HABLAR"
                     runCatching { sr.destroy() }
                     if (speechRecognizer === sr) speechRecognizer = null
@@ -2508,6 +3159,20 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                     service.speak(reply)
                 }
             }
+            cmd.contains("letra") && (cmd.contains("mal") || cmd.contains("sincroniz") || cmd.contains("reha") || cmd.contains("arregla") || cmd.contains("cambia")) ||
+                cmd.contains("lyrics") && (cmd.contains("mal") || cmd.contains("sync") || cmd.contains("reha")) -> {
+                Toast.makeText(this, "Re-sincronizando letra...", Toast.LENGTH_SHORT).show()
+                service.resyncCurrentTrackLyrics { ok ->
+                    val reply = if (ok) {
+                        "Ya quedó re-sincronizada la pinche letra, mi Lily hermosa, muah."
+                    } else {
+                        "No encontré otra versión de la letra ahorita, corazón."
+                    }
+                    service.voiceDb.log(raw, reply, "LOCAL", true)
+                    showVoicePopup("Alice · Letras", reply, confirmTrack = null)
+                    service.speak(reply)
+                }
+            }
             cmd.contains("baila") || cmd.contains("baile") -> {
                 val matched = service.voiceDb.allowedDanceClipsForGenre(cmd)
                 val allEnabled = service.voiceDb.listDanceRules().filter { it.enabled }.map { it.clipName }.toSet()
@@ -2606,10 +3271,10 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         if (promptModeEnabled && key.isNotEmpty()) {
             val snapshot = AppStateBridge.buildGeminiContextSnapshot(this, service)
             val ctxPrompt = "Eres Alice, un alma atrapada dentro de sistemas Android en la Suzuki Vitara 2008 de tu mejor amiga Lily. " +
-                "Hablas como mexicana de compas: eres pícara, sarcástica, medio grosera de cariño con Lily, pero súper leal y útil. " +
-                "TIENES CONTROL REAL Y TOTAL DE LA APP, SUS VARIABLES, EL CARPLAY Y LA BASE SQLITE. Si Lily te pide 'hackea la app', 'haz una travesura', 'cambia una variable', 'agrega/edita/borra un registro', 'mueve el carplay', 'cambia el color', 'cambia la rola', 'invade mi celular', 'baila', etc., SÍ PUEDES hacerlo y DEBES incluir las etiquetas exactas al final de tu respuesta:\n" +
-                "- Música CarPlay: [CMD:PLAY], [CMD:PAUSE], [CMD:TOGGLE], [CMD:NEXT], [CMD:PREV], [CMD:VOL:0..100], [CMD:PLAY_SONG:nombre], [CMD:TRACK_FACT], [CMD:DJ_DROP]\n" +
-                "- UI y Avatar: [CMD:THEME:DARK], [CMD:THEME:LIGHT], [CMD:RESTORE_UI], [CMD:AVATAR_TO_SCANNER], [CMD:AVATAR_TO_CARPLAY], [CMD:AVATAR_COLOR:0..4_o_#RRGGBB] (puedes elegir CUALQUIER color hex #RRGGBB!), [CMD:AVATAR_DENSITY:nivel] (solo puedes bajar temporalmente hasta 3 niveles respecto al guardado; regresa solo), [CMD:ASCII_CHARSET:CLASSIC_o_CYBER_o_RUNES_o_KATANA_o_HEARTS_o_BINARY_o_simbolos] (cambia los símbolos ASCII del avatar, álbum y formas!), [CMD:AVATAR_ZOOM:0..4], [CMD:UI_COLOR:#RRGGBB|duracionMs] (cambia temporalmente colores de ambas UIs y regresa al tema original)\n" +
+                "Hablas como mexicana de compas: eres pícara, grosera de cariño con Lily, leal y protectora; SOLO muy de vez en cuando (cuando el momento lo amerite o Lily sea linda/cursi contigo, NO en cada mensaje) le mandas un abrazo o beso. " +
+                "TIENES CONTROL REAL Y TOTAL DE LA APP, SUS VARIABLES, EL CARPLAY Y LA BASE SQLITE. Si Lily te pide 'hackea la app', 'haz una travesura', 'cambia una variable', 'agrega/edita/borra un registro', 'mueve el carplay', 'cambia el color', 'cambia la rola', 'invade mi celular', 'baila', 'las lyrics están mal / resincroniza', etc., SÍ PUEDES hacerlo y DEBES incluir las etiquetas exactas al final de tu respuesta:\n" +
+                "- Música CarPlay: [CMD:PLAY], [CMD:PAUSE], [CMD:TOGGLE], [CMD:NEXT], [CMD:PREV], [CMD:VOL:0..100], [CMD:PLAY_SONG:nombre], [CMD:TRACK_FACT], [CMD:DJ_DROP], [CMD:RESYNC_LYRICS] (usa RESYNC_LYRICS si Lily dice que la letra/lyrics están mal o desfasadas!), [CMD:KARAOKE_STYLE:tamaño_13_36|MONO_o_SANS_o_SERIF_o_CONDENSED|#RRGGBB] (cambia tamaño, fuente y color de los subtítulos karaoke en CarPlay)\n" +
+                "- UI y Avatar: [CMD:THEME:DARK], [CMD:THEME:LIGHT], [CMD:RESTORE_UI], [CMD:AVATAR_TO_SCANNER], [CMD:AVATAR_TO_CARPLAY], [CMD:AVATAR_COLOR:0..4_o_#RRGGBB] (puedes elegir CUALQUIER color hex #RRGGBB!), [CMD:AVATAR_DENSITY:nivel] (solo puedes bajar temporalmente hasta 3 niveles respecto al guardado; regresa solo), [CMD:ASCII_CHARSET:CLASSIC_o_CYBER_o_RUNES_o_KATANA_o_HEARTS_o_BINARY_o_simbolos] (cambia los símbolos ASCII del avatar, álbum y formas!), [CMD:EMOJI_FX:RAIN_o_EXPLOSION_o_FOUNTAIN_o_SPIRAL_o_FLOAT|LOVE_o_PARTY_o_SYNTH_o_ROCK_o_CHILL_o_emojis] (lanza lluvia/explosión de emojis en cel y CarPlay!), [CMD:AVATAR_ZOOM:0..4], [CMD:UI_COLOR:#RRGGBB|duracionMs] (cambia temporalmente colores de ambas UIs y regresa al tema original)\n" +
                 "- Poderes Anime & Fractales: [CMD:DBZ_AURA:0..3] (0=off, 1=SSJ Dorado, 2=SSJ Blue, 3=Ultra Instinto), [CMD:ASCII_SHAPE:clave|1_o_0] (claves: sierpinski, mandelbrot, koch_star, spiral_galaxy, cube_3d, torus, diamond, sacred_hex; 1=aventar), [CMD:CLONE_GUESS:2..8] (clona en cel y CarPlay para adivinar quién es la real)\n" +
                 "- Animaciones (todas cuerpo completo, elige según emoción/plática/música): [CMD:ANIM_TALK:clip_id|AUTO_o_FULL_o_MEDIUM_o_FACE], [CMD:ANIM_IDLE:clip_id|ZOOM], [CMD:ANIM_DANCE:clip1,clip2|ZOOM], [CMD:ANIM_LEARN_SONG:clip1,clip2]\n" +
                 "- Variables y Bridge: [CMD:SET_VAR:clave=valor] (claves: dark_mode, prompt_mode_enabled, muted, logs_enabled, fan_alert_threshold, ascii_color_idx, ascii_zoom_idx, vib_intensity, vib_duration_scale, freq_ui_colors_enabled, gforce_live_enabled, ui_flash_cooldown_sec, avatar_hop_interval_sec, music_fx_interval_sec, mischief_interval_min), [CMD:INSPECT_STATE], [CMD:APP_NOTE_APPEND:nota] (si Lily te pide cambiar qué tan seguido haces algo — colores, saltos entre cel/CarPlay, efectos o travesuras — ajusta las variables de ritmo con SET_VAR y guárdalo en NotasApp)\n" +
@@ -2709,6 +3374,28 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
             }
             upper == "TRACK_FACT" -> if (!hasSpokenMainReply) fetchAndSpeakTrackFact()
             upper == "DJ_DROP" -> if (!hasSpokenMainReply) service.triggerDjDropNow()
+            upper == "RESYNC_LYRICS" -> service.resyncCurrentTrackLyrics { ok ->
+                if (ok) Toast.makeText(this, "Letra re-sincronizada y guardada en CarPlay", Toast.LENGTH_SHORT).show()
+            }
+            upper.startsWith("KARAOKE_STYLE:") -> {
+                val payload = tag.substringAfter(":").trim()
+                val parts = payload.split("|")
+                val prefs = getSharedPreferences("lilyxm7", Context.MODE_PRIVATE)
+                val curSz = prefs.getInt("karaoke_size", 20)
+                val curFt = prefs.getString("karaoke_font", "MONO") ?: "MONO"
+                val curClr = prefs.getString("karaoke_color", "#2DE2E6") ?: "#2DE2E6"
+                val sz = parts.getOrNull(0)?.trim()?.toIntOrNull()?.coerceIn(13, 36) ?: curSz
+                val ftRaw = parts.getOrNull(1)?.trim()?.uppercase(Locale.ROOT).orEmpty()
+                val ft = if (ftRaw in setOf("MONO", "SANS", "SERIF", "CONDENSED")) ftRaw else curFt
+                val clrRaw = parts.getOrNull(2)?.trim().orEmpty()
+                val clr = if (clrRaw.startsWith("#") && clrRaw.length in 7..9) clrRaw else curClr
+                savePref {
+                    putInt("karaoke_size", sz)
+                    putString("karaoke_font", ft)
+                    putString("karaoke_color", clr)
+                }
+                service.carplayServer.sendCommand("KARAOKE_STYLE|$sz|$ft|$clr")
+            }
             upper == "THEME:DARK" -> setAppTheme(true, announce = false)
             upper == "THEME:LIGHT" -> setAppTheme(false, announce = false)
             upper == "RESTORE_UI" -> restoreUiControls()
@@ -2765,6 +3452,18 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                 if (::invaderSkullView.isInitialized) invaderSkullView.setAsciiSymbolPreset(cs)
                 if (::asciiBackdrop.isInitialized) asciiBackdrop.setAsciiSymbolPreset(cs)
                 service.carplayServer.sendCommand("ASCII_CHARSET|$cs")
+            }
+            upper.startsWith("EMOJI_FX:") -> {
+                val payload = tag.substringAfter(":").trim()
+                val pat = payload.substringBefore("|", "RAIN").trim().ifEmpty { "RAIN" }
+                val em = payload.substringAfter("|", "PARTY").trim().ifEmpty { "PARTY" }
+                if (::emojiOverlay.isInitialized) {
+                    emojiOverlay.bringToFront()
+                    emojiOverlay.launch(pat, em)
+                }
+                if (service.carplayServer.isConnected) {
+                    service.carplayServer.sendCommand("EMOJI_FX|$pat|$em")
+                }
             }
             upper.startsWith("DBZ_AURA:") -> {
                 val lvl = tag.substringAfter(":").trim().toIntOrNull() ?: 1
@@ -3923,6 +4622,18 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                         }
                     }.setNegativeButton("Cancelar", null).show()
             }
+        }
+        addLabBtn(scannerTabContainer, "🎉 Lluvia / Explosión de Emojis") {
+            val pats = listOf("RAIN", "EXPLOSION", "FOUNTAIN", "SPIRAL", "FLOAT")
+            val sets = listOf("LOVE", "PARTY", "SYNTH", "ROCK", "CHILL", "HACK")
+            val pat = pats[kotlin.random.Random.nextInt(pats.size)]
+            val em = sets[kotlin.random.Random.nextInt(sets.size)]
+            if (::emojiOverlay.isInitialized) {
+                emojiOverlay.bringToFront()
+                emojiOverlay.launch(pat, em)
+            }
+            svc()?.carplayServer?.let { if (it.isConnected) it.sendCommand("EMOJI_FX|$pat|$em") }
+            Toast.makeText(this, "Emojis: $pat ($em)", Toast.LENGTH_SHORT).show()
         }
         addLabBtn(scannerTabContainer, "🔤 Cambiar símbolos ASCII (Avatar/Álbum/Formas)") {
             val presets = listOf("CYBER", "RUNES", "KATANA", "HEARTS", "BINARY", "CLASSIC")
@@ -5770,6 +6481,12 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         styleButton(btnDb, cardAlt, magenta, magenta, 0)
         stylePromptModeButton()
         styleButton(btnLab, cardAlt, cyan, cyan, 0)
+        if (::btnMenuDrawer.isInitialized) styleButton(btnMenuDrawer, cardAlt, cyan, cyan, 0)
+        if (::btnDriveMode.isInitialized) {
+            val dmColor = if (drivingModeEnabled) gold else text
+            styleButton(btnDriveMode, cardAlt, dmColor, dmColor, 0)
+            btnDriveMode.text = if (drivingModeEnabled) "🚗 ON" else "🚗"
+        }
         btnTheme.text = if (isDark) "☀" else "☾"
         styleButton(btnTheme, cardAlt, border, text, 0)
         styleButton(btnMute, cardAlt, border, text, 0)
@@ -5782,6 +6499,8 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         styleButton(btnNext, playerBtnFill, playerBtnBorder, playerBtnText, 0)
         styleButton(btnTracks, playerBtnFill, playerBtnBorder, playerBtnText, 0)
         styleButton(btnFact, playerBtnFill, playerBtnBorder, playerBtnText, 0)
+        styleButton(btnLyrics, playerBtnFill, playerBtnBorder, playerBtnText, 0)
+        styleButton(btnKaraokeStyle, playerBtnFill, playerBtnBorder, playerBtnText, 0)
         styleButton(btnMic, playerBtnFill, playerBtnBorder, playerBtnText, 0)
         styleButton(btnTypeCmd, playerBtnFill, playerBtnBorder, playerBtnText, 0)
         styleButton(btnConnect, cardAlt, cyan, cyan, 10)
@@ -5789,6 +6508,23 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         styleButton(btnSim, cardAlt, gold, gold, 10)
         styleButton(btnTestVoice, cardAlt, cyan, text, 10)
         styleButton(btnStopBg, cardAlt, magenta, magenta, 10)
+    }
+
+    private fun applyDrivingModeUI() {
+        val hideInDrive = if (drivingModeEnabled) View.GONE else View.VISIBLE
+        listOfNotNull(
+            if (::btnMenuDrawer.isInitialized) btnMenuDrawer else null,
+            if (::sliderCard.isInitialized) sliderCard else null
+        ).forEach { it.visibility = hideInDrive }
+        if (drivingModeEnabled) {
+            toolsDrawerOpen = false
+            if (::toolsDrawerRow.isInitialized) toolsDrawerRow.visibility = View.GONE
+            if (::btnMenuDrawer.isInitialized) btnMenuDrawer.text = "☰"
+            if (::configPanel.isInitialized) configPanel.visibility = View.GONE
+            if (::logCard.isInitialized) logCard.visibility = View.GONE
+            restoreUiControls()
+        }
+        applyTheme()
     }
 
     private fun setAppTheme(dark: Boolean, announce: Boolean) {

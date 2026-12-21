@@ -36,7 +36,9 @@ class CarplayLinkServer(
     private val onCover: (Bitmap?) -> Unit,
     private val onAck: (action: String, title: String, playing: Boolean, vol: Int, posMs: Int, durMs: Int) -> Unit,
     private val onLog: (String) -> Unit,
-    private val onFft: (posMs: Int, bands: IntArray) -> Unit = { _, _ -> }
+    private val onFft: (posMs: Int, bands: IntArray) -> Unit = { _, _ -> },
+    private val onSoloStatus: (aloneSec: Long, avatarHidden: Boolean, summary: String) -> Unit = { _, _, _ -> },
+    private val onLyricsHave: (trackTitle: String) -> Unit = {}
 ) {
     companion object {
         const val PORT = 8790
@@ -192,6 +194,17 @@ class CarplayLinkServer(
                 if (parts.size >= 3) {
                     onPosition(parts[1].toIntOrNull() ?: 0, parts[2].toIntOrNull() ?: 0)
                 }
+            }
+            line.startsWith("LYRICS_HAVE|") -> {
+                val title = line.substringAfter("LYRICS_HAVE|").trim()
+                if (title.isNotEmpty()) onLyricsHave(title)
+            }
+            line.startsWith("SOLO_STATUS|") -> {
+                val parts = line.split("|", limit = 4)
+                val sec = parts.getOrNull(1)?.toLongOrNull() ?: 0L
+                val hid = parts.getOrNull(2) == "1"
+                val sum = parts.getOrNull(3)?.trim().orEmpty().ifEmpty { "ninguno" }
+                onSoloStatus(sec, hid, sum)
             }
             line.startsWith("FFT|") -> {
                 val raw = line.substringAfter("FFT|")
