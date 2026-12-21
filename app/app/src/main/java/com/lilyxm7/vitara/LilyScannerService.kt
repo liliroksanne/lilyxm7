@@ -1012,7 +1012,9 @@ class LilyScannerService : Service(), TextToSpeech.OnInitListener {
                         val kPos = prefs.getString("karaoke_pos", "BOTTOM") ?: "BOTTOM"
                         val kGlow = if (prefs.getBoolean("karaoke_glow", false)) 1 else 0
                         val kFx = prefs.getString("karaoke_exit_fx", "NONE") ?: "NONE"
-                        carplayServer.sendCommand("KARAOKE_STYLE|$kSz|$kFt|$kClr|$kOff|$kPos|$kGlow|$kFx")
+                        val kPsy = if (prefs.getBoolean("karaoke_psychedelic", false)) 1 else 0
+                        val kFreq = if (prefs.getBoolean("karaoke_freq_anim", false)) 1 else 0
+                        carplayServer.sendCommand("KARAOKE_STYLE|$kSz|$kFt|$kClr|$kOff|$kPos|$kGlow|$kFx|$kPsy|$kFreq")
                         carplayServer.sendCommand(if (prefs.getBoolean("lyrics_enabled", true)) "LYRICS_SHOW:1" else "LYRICS_SHOW:0")
                         carplayServer.sendCommand(if (isAvatarOnScanner) "AVATAR:HIDE" else "AVATAR:SHOW")
                         if (currentSongTitle.isNotBlank() && !currentSongTitle.contains("Sin pista", true)) {

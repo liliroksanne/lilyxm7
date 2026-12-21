@@ -106,6 +106,13 @@ class KaraokeTimelineView @JvmOverloads constructor(
     private var origScrollPx = 0f
     private var origStartMs = 0
     private var origEndMs = 0
+    private var ripplePushFollowing = false
+    private var origSnapshot: List<Pair<Int, Int>> = emptyList()
+
+    fun setRipplePush(enabled: Boolean) {
+        ripplePushFollowing = enabled
+        invalidate()
+    }
     private var movedBeyondTap = false
     private var lastTapMs = 0L
     private var lastTapIdx = -1
@@ -359,8 +366,15 @@ class KaraokeTimelineView @JvmOverloads constructor(
                 if ((dragMode == DragMode.MOVE_BLOCK || dragMode == DragMode.RESIZE_START || dragMode == DragMode.RESIZE_END) &&
                     dragBlockIdx in blocks.indices
                 ) {
-                    blocks[dragBlockIdx].startMs = origStartMs
-                    blocks[dragBlockIdx].endMs = origEndMs
+                    if (origSnapshot.size == blocks.size) {
+                        for (i in blocks.indices) {
+                            blocks[i].startMs = origSnapshot[i].first
+                            blocks[i].endMs = origSnapshot[i].second
+                        }
+                    } else {
+                        blocks[dragBlockIdx].startMs = origStartMs
+                        blocks[dragBlockIdx].endMs = origEndMs
+                    }
                     onBlocksChanged?.invoke()
                 }
                 dragMode = DragMode.PINCH_ZOOM
@@ -404,6 +418,7 @@ class KaraokeTimelineView @JvmOverloads constructor(
                     val b = blocks[hitIdx]
                     origStartMs = b.startMs
                     origEndMs = b.endMs
+                    origSnapshot = blocks.map { it.startMs to it.endMs }
                     val leftPx = msToPx(b.startMs) - scrollPx
                     val rightPx = msToPx(b.endMs) - scrollPx
 
@@ -454,10 +469,22 @@ class KaraokeTimelineView @JvmOverloads constructor(
                     DragMode.RESIZE_END -> {
                         if (dragBlockIdx in blocks.indices) {
                             val b = blocks[dragBlockIdx]
-                            val deltaMs = ((dx / pxPerSec) * 1000f).toInt()
-                            val minEnd = b.startMs + 300
-                            val maxEnd = if (dragBlockIdx < blocks.lastIndex) blocks[dragBlockIdx + 1].startMs else durationMs
-                            b.endMs = (origEndMs + deltaMs).coerceIn(minEnd, max(minEnd, maxEnd))
+                            val rawDeltaMs = ((dx / pxPerSec) * 1000f).toInt()
+                            if (ripplePushFollowing && origSnapshot.size == blocks.size) {
+                                val minDelta = (b.startMs + 300) - origEndMs
+                                val lastOrigEnd = origSnapshot.last().second
+                                val maxDelta = max(minDelta, durationMs - lastOrigEnd)
+                                val deltaMs = rawDeltaMs.coerceIn(minDelta, maxDelta)
+                                b.endMs = origEndMs + deltaMs
+                                for (j in (dragBlockIdx + 1) until blocks.size) {
+                                    blocks[j].startMs = origSnapshot[j].first + deltaMs
+                                    blocks[j].endMs = origSnapshot[j].second + deltaMs
+                                }
+                            } else {
+                                val minEnd = b.startMs + 300
+                                val maxEnd = if (dragBlockIdx < blocks.lastIndex) blocks[dragBlockIdx + 1].startMs else durationMs
+                                b.endMs = (origEndMs + rawDeltaMs).coerceIn(minEnd, max(minEnd, maxEnd))
+                            }
                             onBlocksChanged?.invoke()
                             invalidate()
                         }
@@ -466,13 +493,24 @@ class KaraokeTimelineView @JvmOverloads constructor(
                         if (dragBlockIdx in blocks.indices && movedBeyondTap) {
                             val b = blocks[dragBlockIdx]
                             val len = origEndMs - origStartMs
-                            val deltaMs = ((dx / pxPerSec) * 1000f).toInt()
+                            val rawDeltaMs = ((dx / pxPerSec) * 1000f).toInt()
                             val minStart = if (dragBlockIdx > 0) blocks[dragBlockIdx - 1].endMs else 0
-                            val maxEnd = if (dragBlockIdx < blocks.lastIndex) blocks[dragBlockIdx + 1].startMs else durationMs
-                            val maxStart = max(minStart, maxEnd - len)
-                            val newStart = (origStartMs + deltaMs).coerceIn(minStart, maxStart)
-                            b.startMs = newStart
-                            b.endMs = newStart + len
+                            if (ripplePushFollowing && origSnapshot.size == blocks.size) {
+                                val minDelta = minStart - origStartMs
+                                val lastOrigEnd = origSnapshot.last().second
+                                val maxDelta = max(minDelta, durationMs - lastOrigEnd)
+                                val deltaMs = rawDeltaMs.coerceIn(minDelta, maxDelta)
+                                for (j in dragBlockIdx until blocks.size) {
+                                    blocks[j].startMs = origSnapshot[j].first + deltaMs
+                                    blocks[j].endMs = origSnapshot[j].second + deltaMs
+                                }
+                            } else {
+                                val maxEnd = if (dragBlockIdx < blocks.lastIndex) blocks[dragBlockIdx + 1].startMs else durationMs
+                                val maxStart = max(minStart, maxEnd - len)
+                                val newStart = (origStartMs + rawDeltaMs).coerceIn(minStart, maxStart)
+                                b.startMs = newStart
+                                b.endMs = newStart + len
+                            }
                             onBlocksChanged?.invoke()
                             invalidate()
                         }

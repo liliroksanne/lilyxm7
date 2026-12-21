@@ -1469,6 +1469,8 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         var pos = prefs.getString("karaoke_pos", "BOTTOM") ?: "BOTTOM"
         var glow = prefs.getBoolean("karaoke_glow", false)
         var exitFx = prefs.getString("karaoke_exit_fx", "NONE") ?: "NONE"
+        var psychedelic = prefs.getBoolean("karaoke_psychedelic", false)
+        var freqAnim = prefs.getBoolean("karaoke_freq_anim", false)
 
         fun push() {
             savePref {
@@ -1479,9 +1481,13 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
                 putString("karaoke_pos", pos)
                 putBoolean("karaoke_glow", glow)
                 putString("karaoke_exit_fx", exitFx)
+                putBoolean("karaoke_psychedelic", psychedelic)
+                putBoolean("karaoke_freq_anim", freqAnim)
             }
             val glowBit = if (glow) 1 else 0
-            svc()?.carplayServer?.sendCommand("KARAOKE_STYLE|$sz|$ft|$clr|$offMs|$pos|$glowBit|$exitFx")
+            val psyBit = if (psychedelic) 1 else 0
+            val freqBit = if (freqAnim) 1 else 0
+            svc()?.carplayServer?.sendCommand("KARAOKE_STYLE|$sz|$ft|$clr|$offMs|$pos|$glowBit|$exitFx|$psyBit|$freqBit")
         }
 
         val box = LinearLayout(this).apply {
@@ -1646,6 +1652,16 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
             b.text = "💥 Efecto salida: ${next.second}"
             push()
         }
+        val btnPsy = makeCyberDialogButton(if (psychedelic) "🌈 Psicodélico: ON" else "🌈 Psicodélico: OFF", "#F9C80E") { b ->
+            psychedelic = !psychedelic
+            b.text = if (psychedelic) "🌈 Psicodélico: ON" else "🌈 Psicodélico: OFF"
+            push()
+        }
+        val btnFreq = makeCyberDialogButton(if (freqAnim) "🎵 Audio Reactivo (estirar/pulso): ON" else "🎵 Audio Reactivo (estirar/pulso): OFF", "#00E5FF") { b ->
+            freqAnim = !freqAnim
+            b.text = if (freqAnim) "🎵 Audio Reactivo (estirar/pulso): ON" else "🎵 Audio Reactivo (estirar/pulso): OFF"
+            push()
+        }
 
         box.addView(szLbl)
         box.addView(seek)
@@ -1657,6 +1673,8 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         box.addView(withTopMargin(btnPos, 6))
         box.addView(withTopMargin(btnGlow, 6))
         box.addView(withTopMargin(btnExitFx, 6))
+        box.addView(withTopMargin(btnPsy, 6))
+        box.addView(withTopMargin(btnFreq, 6))
         box.addView(withTopMargin(btnVerify, 8))
         box.addView(withTopMargin(btnOpenEditor, 6))
         box.addView(withTopMargin(btnResync, 6))
@@ -1884,6 +1902,21 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
             timeline.scrollToMs(service.currentPosMs, center = true)
         }
 
+        var ripplePush = false
+        lateinit var btnRipple: Button
+        btnRipple = makeCyberDialogButton("⏩ Empujar siguientes: OFF", "#9C1B57", compact = true) { b ->
+            ripplePush = !ripplePush
+            timeline.setRipplePush(ripplePush)
+            b.text = if (ripplePush) "⏩ Empujar siguientes: ON" else "⏩ Empujar siguientes: OFF"
+            val accent = Color.parseColor(if (ripplePush) "#00FF9D" else "#9C1B57")
+            (b.background as? android.graphics.drawable.GradientDrawable)?.setStroke(dp(1), accent)
+        }
+        val ctrlRow3 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(4))
+            addView(btnRipple)
+        }
+
         refreshSelInfo(syncEditText = true)
 
         root.addView(posHeader)
@@ -1896,6 +1929,7 @@ class MainActivity : AppCompatActivity(), LilyScannerService.UiListener {
         root.addView(blockEditInput, inputLp)
         root.addView(ctrlRow1)
         root.addView(ctrlRow2)
+        root.addView(ctrlRow3)
 
         var running = true
         val ticker = object : Runnable {
